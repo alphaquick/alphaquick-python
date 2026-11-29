@@ -2,11 +2,15 @@
 and Depth Replay produce for them.
 
 These run when the samples are already in the cache, or when
-ALPHAQUICK_FETCH_SAMPLES=1 lets the tests download them (about 20 MB).
+ALPHAQUICK_FETCH_SAMPLES=1 lets the tests download the small ones (about
+28 MB: PURR/USDC, the Arsenal HIP-4 market and Hyperliquid BTC L2 with its
+continuity file). The xyz:CL order log (470 MB) runs when it is cached, or with
+ALPHAQUICK_FETCH_SAMPLES=all.
 """
 
-import json
+import collections
 import os
+from datetime import datetime, timezone
 
 import pytest
 
@@ -15,25 +19,17 @@ from alphaquick import l2, orderlog as ol, samples
 
 pytestmark = pytest.mark.samples
 
+LARGE = {"orderlog-xyz-cl"}
+
 
 def sample(name: str):
     entry = samples.SAMPLES[name]
-    cached = samples.cache_dir() / "samples" / entry.filename
-    if not cached.exists() and os.environ.get("ALPHAQUICK_FETCH_SAMPLES") != "1":
-        pytest.skip(f"sample {name} not cached; set ALPHAQUICK_FETCH_SAMPLES=1 to download it")
+    cached = samples.cache_dir() / "samples" / entry.relative_path
+    allowed = os.environ.get("ALPHAQUICK_FETCH_SAMPLES", "")
+    if not cached.exists() and not (allowed == "all" or (allowed == "1" and name not in LARGE)):
+        how = "all" if name in LARGE else "1"
+        pytest.skip(f"sample {name} not cached; set ALPHAQUICK_FETCH_SAMPLES={how} to download it")
     return samples.fetch(name)
-
-
-def count(replay: ol.Replay):
-    counts = {"SnapOrder": 0, "Block": 0, "Order": 0, "Trade": 0}
-    kinds = {}
-    for record in replay:
-        name = type(record).__name__
-        if name in counts:
-            counts[name] += 1
-        if name == "Trade" and replay.meta.is_outcome:
-            kinds[replay.last_trade_kind.name] = kinds.get(replay.last_trade_kind.name, 0) + 1
-    return counts, kinds
 
 
 def sides(book: ol.OrderBook):
@@ -41,24 +37,47 @@ def sides(book: ol.OrderBook):
     return bids, len(book.orders) - bids
 
 
-def test_zec_order_log():
-    replay = ol.Replay(sample("orderlog-zec-30min"))
-    counts, kinds = count(replay)
-    assert counts == {"SnapOrder": 10_134, "Block": 19_764, "Order": 306_433, "Trade": 2_815}
-    assert kinds == {}
-    assert len(replay.accounts) == 1_799
-    assert (replay.meta.coin, replay.meta.day, replay.meta.is_outcome) == ("ZEC", 20261014, False)
+def test_the_samples_are_cached_under_their_folders():
+    entry = samples.SAMPLES["orderlog-hip4"]
+    assert entry.relative_path == "hyperliquid-orderlog/HIP4/" + entry.filename
+    assert samples.SAMPLES["l2-btc-hyperliquid"].relative_path == "l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4"
+    assert all(s.sha256 for s in samples.SAMPLES.values() if s.name != "orderlog-btc")
+
+
+def test_spot_order_log_purr_usdc():
+    path = sample("orderlog-purr")
+    assert aq.names.parse_orderlog_name(path) == ("PURR/USDC", "spot", "20261124")
+    replay = ol.Replay(path)
+    blocks = crossed = 0
+    counts: collections.Counter = collections.Counter()
+
+    def is_crossed():
+        bid, ask = replay.book.best_bid(), replay.book.best_ask()
+        return bid is not None and ask is not None and bid >= ask
+
+    for record in replay:
+        kind = type(record).__name__
+        counts[kind] += 1
+        if kind == "Block":
+            if blocks:
+                crossed += is_crossed()  # the book at the end of the block before
+            blocks += 1
+    crossed += is_crossed()
+    assert (counts["Block"], counts["Order"], counts["Trade"], counts["SnapOrder"]) == (155_638, 413_955, 3_599, 4_280)
+    assert crossed == 0 and counts["Position"] == 0
+    assert len(replay.accounts) == 1_147
+    assert (replay.meta.coin, replay.meta.dex, replay.meta.is_outcome) == ("PURR/USDC", ol.DEX_SPOT, False)
+    assert not replay.tracks_positions and replay.positions == {}  # spot: start positions are balances
     book = replay.book
-    assert sides(book) == (6_625, 3_409)
-    assert (book.best_bid(), book.best_ask()) == (123_100_000_000, 123_110_000_000)
+    assert sides(book) == (540, 3_762)
+    assert (book.best_bid(), book.best_ask()) == (6_785_200, 6_799_700)
     front = book.queue(ol.BID, book.best_bid())[0]
-    assert (front.size, replay.address(front.user_id)) == (1_624_000_000, "0x41a914768eda813d6d4b2ef5a3cdcb872a496a32")
+    assert (front.size, replay.address(front.user_id)) == (110_100_000_000, "0x399965e15d4e61ec3529cc98b7f7ebb93b733336")
 
 
-def test_zec_book_at_a_moment_and_running_on():
-    from datetime import datetime, timezone
-    path = sample("orderlog-zec-30min")
-    moment = datetime(2026, 10, 14, 0, 15, tzinfo=timezone.utc)
+def test_spot_book_at_a_moment_and_running_on():
+    path = sample("orderlog-purr")
+    moment = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
     replay = ol.Replay(path).run(until=aq.datetime_to_ticks(moment))
     assert replay.block.datetime <= moment
     assert replay._pending is not None and replay._pending.datetime > moment  # the next block
@@ -69,44 +88,82 @@ def test_zec_book_at_a_moment_and_running_on():
 
 
 def test_hip4_outcome_market_with_both_books():
-    assert len(ol.Replay(sample("orderlog-hip4")).run(until=0).book) == 241  # before the day: the day-start book
-    replay = ol.Replay(sample("orderlog-hip4"))
-    counts, kinds = count(replay)
-    assert counts == {"SnapOrder": 241, "Block": 16_537, "Order": 23_765, "Trade": 3_279}
-    assert kinds == {"FIRST_BOOK": 183, "SECOND_BOOK": 1_810, "MINT": 552, "MERGE": 734}
-    assert len(replay.accounts) == 82
-    assert replay.meta.is_outcome and replay.outcome.outcome == 3600
-    assert replay.outcome.title.endswith("No change") and replay.outcome.sides == ("Yes", "No")
+    path = sample("orderlog-hip4")
+    assert aq.names.parse_orderlog_name(path) == ("HIP4:1481", "outcome", "20261124")
+    assert len(ol.Replay(path).run(until=0).book) == 102  # before the day: the day-start book
+    replay = ol.Replay(path)
+    places: collections.Counter = collections.Counter()
+    counts: collections.Counter = collections.Counter()
+    kinds: collections.Counter = collections.Counter()
+    for record in replay._records():  # look at the book before each trade
+        kind = type(record).__name__
+        counts[kind] += 1
+        if kind == "Trade" and not record.is_system_print and record.flags & ol.TRADE_MAKER_OID:
+            place = replay.book.queue_position(record.maker_oid)
+            places["missing" if place is None else "front" if place[0] == 0 else "behind"] += 1
+        replay._step(record)
+        if kind == "Trade":
+            kinds[replay.last_trade_kind.name] += 1
+    assert (counts["SnapOrder"], counts["Block"], counts["Order"], counts["Trade"]) == (102, 15_106, 22_462, 1_748)
+    assert kinds == {"FIRST_BOOK": 127, "SECOND_BOOK": 209, "MINT": 669, "MERGE": 733, "SYSTEM": 10}
+    assert places == EXPECTED_PLACES  # makers at the front of their own book's queue
+    assert len(replay.accounts) == 84
+    meta, info = replay.meta, replay.outcome
+    assert (meta.coin, meta.dex, meta.asset, meta.is_outcome) == ("HIP4:1481", ol.DEX_SPOT, 65535, True)
+    assert (info.outcome, info.question_id, info.sides) == (1481, 199, ("Yes", "No"))
+    assert info.title == "2026/2027 UEFA Champions League winner — Arsenal"
+    assert not replay.tracks_positions
     book = replay.book
-    assert sides(book) == (213, 39)
-    assert (book.best_bid(), book.best_ask()) == (93_451_000, 93_452_000)
+    assert sides(book) == (42, 34)
+    assert (book.best_bid(), book.best_ask()) == (14_827_000, 14_842_000)
     second = sum(1 for o in book.orders.values() if o.flags & ol.ORDER_SECOND_SIDE)
     assert 0 < second < len(book.orders)
 
 
-def test_l2_whole_day_and_its_continuity_file():
+def test_perpetual_positions_xyz_cl():
+    path = sample("orderlog-xyz-cl")
+    replay = ol.Replay(path)
+    counts: collections.Counter = collections.Counter()
+    for record in replay:
+        counts[type(record).__name__] += 1
+    assert (counts["Block"], counts["Order"], counts["Trade"], counts["Position"]) == (947_257, 21_711_000, 36_966, 2_166)
+    assert len(replay.accounts) == 3_058
+    assert (replay.book.best_bid(), replay.book.best_ask()) == (8_164_100_000, 8_164_500_000)
+    assert replay.tracks_positions and replay.position_mismatches == 0  # every fill's start position agrees
+    held = sorted((p for p in replay.positions.values() if p.size), key=lambda p: -abs(p.size))
+    assert len(held) == 2_188
+    largest = held[0]
+    assert (largest.size, largest.entry_price // 10_000, replay.address(largest.user_id)) == (
+        -12_000_000_800_000, 928_074, "0xebe126adabe1a8f08d3ce53b45e7cc994ca14070")
+    assert sum(p.size for p in replay.positions.values()) == 0  # every long has a short
+
+
+def test_l2_whole_day_with_its_gaps():
     path = sample("l2-btc-hyperliquid")
+    lines = l2.read_continuity(sample("l2-btc-hyperliquid-continuity"))
+    kinds = collections.Counter(line["kind"] for line in lines)
     book = aq.L2Book()
-    depth = trades = 0
-    for event in aq.read_l2(path):
-        if type(event) is l2.Trade:
+    depth = trades = gaps = clears = inside = 0
+    for event in aq.read_l2(path, continuity="auto"):
+        kind = type(event)
+        if kind is l2.Trade:
             trades += 1
+        elif kind is l2.Gap:
+            gaps += 1
+            book.apply_gap(event)
         else:
             depth += 1
+            if event.clears_book:
+                clears += 1
+            elif not book.known:
+                inside += 1  # a depth update inside a gap: the recorder writes none
             book.apply(event)
-    assert (depth, trades) == (489_807, 163_895)
-    assert book.best_bid() == (7_832_600_000_000, 150_219_000) and book.best_ask() == (7_832_700_000_000, 1_010_900_000)
-    assert (len(book.bids), len(book.asks)) == (20, 20)
-    lines = [json.loads(line) for line in sample("l2-btc-hyperliquid-continuity").read_text().splitlines()]
-    assert len(lines) == 1 and lines[0]["kind"] == "seed"
+    assert gaps == kinds["gap"] > 0 and clears == kinds["seed"]
+    assert inside == 0 and book.known
+    assert (depth, trades) == EXPECTED_L2
+    assert book.best_bid() < book.best_ask()
+    assert lines[0]["kind"] == "seed" and lines[0]["reason"] in ("day_roll", "snapshot")
 
 
-def test_l2_depth_replay_sample():
-    events = list(aq.read_l2(sample("l2-btc-hyperliquid-15min")))
-    assert len(events) == 347_278
-    book = aq.L2Book()
-    for event in events:
-        if type(event) is l2.DepthUpdate:
-            book.apply(event)
-    assert book.best_bid()[0] == 6_405_500_000_000 and book.best_ask()[0] == 6_405_600_000_000
-    assert (len(book.bids), len(book.asks)) == (210, 286)
+EXPECTED_PLACES = {"front": 1_728, "behind": 10}  # behind: orders placed in the same block
+EXPECTED_L2 = (410_373, 405_040)

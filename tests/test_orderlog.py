@@ -5,7 +5,7 @@ import pytest
 import alphaquick as aq
 from alphaquick import orderlog as ol
 
-from build import P, T0, block, container, depth, meta, order, outcome, snap, trade, user
+from build import P, T0, block, container, depth, meta, order, outcome, position, snap, trade, user
 
 BID, ASK = ol.BID, ol.ASK
 B1, B2, B3 = T0 + 1_000_000, T0 + 2_000_000, T0 + 3_000_000  # three block times, 0.1 s apart
@@ -186,6 +186,8 @@ def outcome_capture() -> io.BytesIO:
         + trade(ASK, 0.55, 1, 4, 93, 2, 1, flags=3 | ol.TRADE_SECOND_SIDE, time=B1)
         # maker not in the book
         + trade(BID, 0.70, 1, 777, 94, 2, 1, flags=3, time=B1)
+        # a system print (an outcome action against a system account)
+        + trade(BID, 0.70, 1, 0, 96, 2, 1, flags=2 | (ol.TRADE_SYSTEM_PRINT << ol.TRADE_DIRECTION_SHIFT), time=B1)
         # the maker's removal written before its trade in the same block: still known
         + order(ol.Status.CANCELED, 1, BID, 0.60, 9, 1, time=B1)
         + trade(ASK, 0.60, 1, 1, 95, 1, 2, flags=3, time=B1),
@@ -214,9 +216,11 @@ def test_trade_kinds_of_an_outcome_market():
         if isinstance(record, ol.Trade):
             kinds.append(replay.last_trade_kind)
     T = ol.TradeKind
-    assert kinds == [T.FIRST_BOOK, T.MINT, T.MERGE, T.SECOND_BOOK, T.UNKNOWN, T.FIRST_BOOK]
+    assert kinds == [T.FIRST_BOOK, T.MINT, T.MERGE, T.SECOND_BOOK, T.UNKNOWN, T.SYSTEM, T.FIRST_BOOK]
     assert replay.meta.is_outcome and replay.outcome.outcome == 3600
     assert ol.trade_kind(0, BID, None) is T.UNKNOWN
+    assert ol.trade_kind(3 << ol.TRADE_DIRECTION_SHIFT, BID, 0) is T.SYSTEM  # even with a maker in the book
+    assert not replay.tracks_positions and replay.positions == {}  # balances, not positions
 
 
 def test_trade_kind_is_none_outside_outcome_files():
@@ -363,3 +367,84 @@ def test_outcome_files_keep_one_queue_per_side_book():
     assert book.queue_position(3) == (0, 0) and book.depth(BID) == [(60 * P // 100, 8 * P, 2)]
     # Outside outcome files there is one queue, as before.
     assert not aq.Replay(capture()).run().book.outcome
+
+
+def test_order_types_6_to_8():
+    assert [ol.OrderType(c).name for c in (6, 7, 8)] == ["TRAILING_STOP_MARKET", "TRAILING_STOP_LIMIT", "VAULT_CLOSE"]
+    record = next(r for r in aq.read_orderlog(io.BytesIO(container(
+        meta("BTC"), block(1, B1) + order(ol.Status.FILLED, 5, ASK, 1.0, 0.0, 1, tif=ol.Tif.IOC,
+                                          order_type=ol.OrderType.VAULT_CLOSE, flags=ol.ORDER_REDUCE_ONLY, time=B1),
+    ))) if isinstance(r, ol.Order))
+    assert record.order_type == ol.OrderType.VAULT_CLOSE == 8
+
+
+# -- positions (perpetual files) ----------------------------------------------
+
+def perp_capture(with_positions: bool = True) -> io.BytesIO:
+    """Account 1 long 2 at 100, account 2 short 2 at 100 at 00:00; then fills."""
+    seed = (position(1, 2.0, 200.0, margin=ol.MARGIN_ISOLATED, leverage=5, iso=-150.0)
+            + position(2, -2.0, 200.0, margin=ol.MARGIN_CROSS, leverage=20)) if with_positions else b""
+    return io.BytesIO(container(
+        meta("BTC"),
+        user(1, 0xAA) + user(2, 0xBB) + user(3, 0xCC) + block(499, T0 - 500_000)  # the block the day starts from
+        + snap(10, ASK, 110.0, 5.0, 3) + seed,
+        block(500, B1)
+        # 3 sells 1 to 1 at 110: 1 adds (long 3, entry notional 310)
+        + trade(BID, 110.0, 1.0, 10, 20, 3, 1, maker_pos=0, taker_pos=2.0, time=B1),
+        block(501, B2)
+        # 1 sells 1.5 to 2 at 120: 1 reduces (long 1.5), 2 reduces (short 0.5)
+        + trade(ASK, 120.0, 1.5, 30, 21, 2, 1, maker_pos=-2.0, taker_pos=3.0, time=B2),
+        block(502, B3)
+        # 2 buys 1 from 3 at 90: 2 flips to long 0.5 at 90; 3 goes from short 1 to short 2
+        + trade(BID, 90.0, 1.0, 10, 22, 3, 2, maker_pos=-1.0, taker_pos=-0.5, time=B3)
+        # a fill whose start position disagrees: counted, and the account goes on from it
+        + trade(BID, 90.0, 1.0, 10, 23, 3, 1, maker_pos=-2.0, taker_pos=9.0, time=B3),
+    ))
+
+
+def test_position_records_come_back_typed():
+    records = [r for r in aq.read_orderlog(perp_capture()) if isinstance(r, ol.Position)]
+    assert records[0] == ol.Position(T0, 1, ol.MARGIN_ISOLATED, 5, 2 * P, 200 * P, -150 * P, 1_795_476_016_227_791_599)
+    assert records[0].entry_price == 100 * P and records[0].is_isolated
+    assert (records[1].size, records[1].margin, records[1].leverage, records[1].is_isolated) == (-2 * P, 0, 20, False)
+
+
+def test_positions_follow_the_fills():
+    replay = aq.Replay(perp_capture())
+    replay.run(until=T0)
+    assert replay.tracks_positions and set(replay.positions) == {1, 2}  # 00:00: the POSITION records
+    replay.run(until=B1)
+    one = replay.position(1)
+    assert (one.size, one.entry_notional, one.entry_price, one.realized) == (3 * P, 310 * P, 10_333_333_333, 0)
+    replay.run(until=B2)
+    # reducing keeps the entry price: 310 x 1.5 / 3 = 155; realized (120 - 103.33) x 1.5 = 25
+    assert (one.size, one.entry_notional, one.realized) == (150_000_000, 155 * P, 25 * P)
+    two = replay.position(2)
+    assert (two.size, two.entry_notional, two.realized) == (-P // 2, 50 * P, -30 * P)  # short at 100 bought back at 120
+    replay.run()
+    # through zero: 0.5 closed at 90 (+5), then long 0.5 at 90
+    assert (two.size, two.entry_notional, two.entry_price, two.realized) == (P // 2, 45 * P, 90 * P, -25 * P)
+    three = replay.position(3)
+    assert (three.size, three.start_size, three.fills, three.margin) == (-3 * P, 0, 3, ol.MARGIN_UNKNOWN)
+    assert replay.position_mismatches == 1 and not one.entry_known and one.entry_price is None
+    assert one.size == 10 * P  # went on from the trade's start position (9), then bought 1
+    assert two.unrealized(100 * P) == 5 * P and two.day_pnl(100 * P, 100 * P) == -25 * P + 5 * P - 0
+    assert (two.margin, two.leverage, two.start_size, two.start_unrealized(110 * P)) == (0, 20, -2 * P, -20 * P)
+    assert one.unrealized(P) is None and replay.position(99) is None
+
+
+def test_positions_without_position_records():
+    replay = aq.Replay(perp_capture(with_positions=False)).run(until=B1)
+    one = replay.position(1)
+    assert (one.size, one.start_size, one.entry_known, one.entry_price) == (3 * P, 2 * P, False, None)
+    assert replay.position_mismatches == 0
+    replay.run(until=B3)
+    two = replay.position(2)
+    assert two.entry_known and two.entry_price == 90 * P  # through zero: a new, known entry
+
+
+def test_position_fill_is_the_exchange_rule():
+    assert ol.position_fill(0, 0, 3 * P, 101 * P) == (3 * P, 303_000_000, 0)
+    assert ol.position_fill(3 * P, 303_000_000, -P, 200 * P) == (2 * P, 202_000_000, P)
+    assert ol.position_fill(2 * P, 202_000_000, -5 * P, 50 * P) == (-3 * P, 150_000_000, 2 * P)
+    assert ol.position_fill(-3 * P, 150_000_000, 3 * P, 1) == (0, 0, 3 * P)

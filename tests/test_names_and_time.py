@@ -16,6 +16,11 @@ def test_l2_names_split_the_venue_from_the_end():
         "xyz_TSLA_HYPERLIQUID_BBO_20261101.bin.lz4": ("xyz_TSLA", "HYPERLIQUID_BBO"),
         "xyz_TSLA_HYPERLIQUID_20261101.bin.lz4": ("xyz_TSLA", "HYPERLIQUID"),
         "KRW-BTC_UPBIT_20261101.bin.lz4": ("KRW-BTC", "UPBIT"),
+        "SOLUSDT_BINANCE_BBO_USDM_20261101.bin.lz4": ("SOLUSDT", "BINANCE_BBO_USDM"),
+        "BTCUSD_PERP_BINANCE_BBO_COINM_20261101.bin.lz4": ("BTCUSD_PERP", "BINANCE_BBO_COINM"),
+        "ETHBTC_BINANCE_BBO_SPOT_20261101.bin.lz4": ("ETHBTC", "BINANCE_BBO_SPOT"),
+        "SOLUSDT_BINANCE_USDM_20261101.bin.lz4": ("SOLUSDT", "BINANCE_USDM"),
+        "BTC_HYPERLIQUID_bbo_20261101.bin.lz4": ("BTC", "HYPERLIQUID_bbo"),  # not a published code; read all the same
         "ABC_NEWVENUE_20261101.bin.lz4": ("ABC", "NEWVENUE"),
     }
     for name, (symbol, venue) in cases.items():
@@ -94,6 +99,28 @@ def test_orderlog_names_of_the_published_layout():
     assert names.parse_orderlog_name("20261117/hip4/HIP4_1473_x_HLC_20261117.bin.lz4").coin == "HIP4_1473_x"
     assert names.parse_orderlog_name("20261117/_107_HLC_20261117.bin.lz4").coin == "@107"
     assert names.orderlog_coin(title, "HIP4") == ("HIP4:11492", "outcome")
+    # What the converter can write but no published day holds: a side book apart,
+    # an unnamed spot pair, and the venue id after a name two markets would share.
+    rare = {
+        "HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_side1": ("#14811", "outcome"),
+        "HIP4/outcome_id4021_side0": ("#40210", "outcome"),
+        "HIP4/Fed-decision_id3600_HIP4_3600": ("HIP4:3600", "outcome"),
+        "HIP4/Fed-decision_id3600_side1_36001": ("#36001", "outcome"),
+        "SPOT/pair412": ("@412", "spot"),
+        "SPOT/HYPE_USDC_232": ("@232", "spot"),
+        "HIP3/xyz_NVDA_xyz_NVDA": ("xyz:NVDA", "xyz"),
+        "PERPS/BTC_BTC": ("BTC", "perp"),
+    }
+    for path, (coin, market) in rare.items():
+        parsed = names.parse_orderlog_name(f"20261124/{path}_HLC_20261124.bin.lz4")
+        assert (parsed.coin, parsed.market) == (coin, market), path
+    for path in ("HIP4/Fed_id3600_side2", "HIP3/xyz_NVDA_abc_NVDA", "PERPS/BTC_ETH", "SPOT/pair"):
+        assert names.parse_orderlog_name(f"20261124/{path}_HLC_20261124.bin.lz4") is None, path
+    # The free samples, as they are cached.
+    assert names.parse_orderlog_name(
+        "samples/hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4"
+    ) == ("HIP4:1481", "outcome", "20261124")
+    assert names.file_kind("WALLETS_HLC_20261124.jsonl.lz4") == "wallets"
     assert names.orderlog_coin("HYPE_USDC") == ("HYPE/USDC", "spot")
 
 

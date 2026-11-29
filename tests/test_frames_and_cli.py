@@ -64,7 +64,7 @@ def test_orderlog_frames(orderlog_file, outcome_file):
     assert "badAloPxRejected" not in frames.orderlog_orders(orderlog_file, include_rejects=False)["status"].tolist()
     assert orders.iloc[1][["tif", "order_type"]].tolist() == ["NONE", "STOP_MARKET"]
     kinds = frames.orderlog_trades(outcome_file)["kind"].tolist()
-    assert kinds == ["first_book", "mint", "merge", "second_book", "unknown", "first_book"]
+    assert kinds == ["first_book", "mint", "merge", "second_book", "unknown", "system", "first_book"]
     replay = aq.Replay(orderlog_file).run(until=B1)
     book = frames.book_frame(replay.book, replay.accounts)
     assert book[["side", "price", "queue"]].values.tolist() == [["bid", 100.0, 0], ["bid", 100.0, 1], ["ask", 101.0, 0]]
@@ -78,7 +78,7 @@ def test_cli_info_book_dump(l2_file, orderlog_file, outcome_file, capsys):
     assert "best bid 100, best ask 101" in out
     assert cli.main(["info", str(outcome_file)]) == 0
     out = capsys.readouterr().out
-    assert "HIP-4 outcome market 3600" in out and "mint 1" in out and "unknown 1" in out
+    assert "HIP-4 outcome market 3600" in out and "mint 1" in out and "unknown 1" in out and "system 1" in out
     assert "Order log: Fed decision \u2014 No change (outcome)" in out  # the full title, not META's
     assert cli.main(["info", str(l2_file)]) == 0
     assert "BTC on HYPERLIQUID" in capsys.readouterr().out

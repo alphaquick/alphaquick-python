@@ -13,13 +13,21 @@ per market type (in R2 under ``hyperliquid/hlc_v2/``)::
     <YYYYMMDD>/SPOT/<BASE>_<QUOTE>_HLC_<YYYYMMDD>.bin.lz4      spot pairs: HYPE_USDC (@107), PURR_USDC
     <YYYYMMDD>/HIP4/<title>_id<outcome id>_HLC_<YYYYMMDD>.bin.lz4   HIP-4 outcome markets, both books
     <YYYYMMDD>/INSTRUMENTS_HLC_<YYYYMMDD>.json                 every file of the day, with its venue id
+    <YYYYMMDD>/WALLETS_HLC_<YYYYMMDD>.jsonl.lz4                every account with a balance at 00:00
 
 A HIP-4 market's title is written with ``22:50`` as ``2250``, ``$`` left out
 and every other run of characters but letters, digits and dots inside numbers
 as ``-``, never shortened (``BTC-touches-60000-by-2026-12-01-0000-UTC_id37348``).
 The name is a label to read: the venue's own id of a spot pair (``@107``) or
 of an outcome (``HIP4:<id>``) is the coin of the file's META record and is
-listed in ``INSTRUMENTS_HLC_<YYYYMMDD>.json``.
+listed in ``INSTRUMENTS_HLC_<YYYYMMDD>.json``. A HIP-4 market missing from
+the exchange's registry is ``outcome_id<N>``.
+
+The converter can also write, though no published day has them: a HIP-4
+side book apart from its outcome's file, ``<title>_id<N>_side<S>`` (the
+venue's coin ``#<10 x N + S>``); a spot pair whose tokens it cannot name,
+``SPOT/pair<N>`` (``@<N>``); and, where two markets would get the same name,
+the venue id after it (``SPOT/<BASE>_<QUOTE>_<N>`` is ``@<N>``).
 
 When a path has one of those folders, the folder says the market type. A bare
 name is read by its shape. Names of an earlier layout, which was not
@@ -35,22 +43,27 @@ import re
 from typing import NamedTuple, Optional
 
 #: L2 venue codes, longest first (a venue not listed yet is still read, with
-#: the last part of the name as its code).
+#: the last part of the name as its code). ``HYPERLIQUID_bbo`` is not a
+#: published code (the venue is ``HYPERLIQUID_BBO``); it is read for files
+#: named so by hand.
 L2_VENUES = tuple(sorted((
     "BINANCE_BBO_COINM", "BINANCE_BBO_USDM", "BINANCE_BBO_SPOT",
     "BYBIT_INVERSE", "BINANCE_USDM", "BINANCE_COINM", "BINANCE_SPOT", "BINANCE_HFT",
-    "HYPERLIQUID_NODE", "HYPERLIQUID_BBO", "HYPERLIQUID", "BINANCE", "BITHUMB", "LIGHTER", "ASTER",
+    "HYPERLIQUID_NODE", "HYPERLIQUID_BBO", "HYPERLIQUID_bbo", "HYPERLIQUID", "BINANCE", "BITHUMB", "LIGHTER", "ASTER",
     "BYBIT", "UPBIT", "DYDX", "OKX",
 ), key=len, reverse=True))
 
 _L2_FILE = re.compile(r"^(.+)_([0-9]{8})\.(bin\.lz4|continuity\.jsonl)$")
 _NODE_VENUE = re.compile(r"_(HYPERLIQUID_NODE_[A-Z]_[A-Za-z0-9]+)$")
 _HLC_FILE = re.compile(r"^(.+)_HLC_([0-9]{8})\.bin\.lz4$")
+_WALLETS_FILE = re.compile(r"^WALLETS_HLC_([0-9]{8})\.jsonl\.lz4$")
 #: The folders of a day's order-log files, one per market type.
 ORDERLOG_FOLDERS = ("PERPS", "HIP3", "SPOT", "HIP4")
 _COIN = r"[A-Za-z0-9][A-Za-z0-9.-]*"
-# <title>_id<outcome id>: a HIP-4 outcome market with both books
-_OUTCOME_FILE = re.compile(rf"({_COIN})_id([0-9]{{1,10}})")
+# <title>_id<outcome id>: a HIP-4 outcome market with both books; with _side<S>
+# one side's book written apart (never in a published day); a suffix of the
+# venue id when two markets would have the same name
+_OUTCOME_FILE = re.compile(rf"({_COIN})_id([0-9]{{1,10}})(?:_side([01]))?(?:_HIP4_[0-9]{{1,10}}|_[0-9]{{2,12}})?")
 _DEX_COIN = re.compile(rf"([a-z][a-z0-9]{{0,15}})_({_COIN})")
 # An earlier layout: HIP4_<outcome id>, with a short name of the title when it has one
 _MERGED_OUTCOME = re.compile(r"^HIP4_[0-9]{1,10}(?:_[A-Za-z0-9][A-Za-z0-9.-]{0,60})?$")
@@ -142,7 +155,11 @@ def orderlog_coin(stem: str, folder: Optional[str] = None) -> Optional[tuple[str
 
 def _outcome(stem: str) -> Optional[tuple[str, str]]:
     match = _OUTCOME_FILE.fullmatch(stem) if len(stem) <= _MAX_OUTCOME_NAME else None
-    return (f"HIP4:{match.group(2)}", "outcome") if match else None
+    if not match:
+        return None
+    if match.group(3) is not None:  # one side's book: the venue's coin #<10 x id + side>
+        return f"#{int(match.group(2)) * 10 + int(match.group(3))}", "outcome"
+    return f"HIP4:{match.group(2)}", "outcome"
 
 
 def _in_folder(stem: str, folder: str) -> Optional[tuple[str, str]]:
@@ -151,12 +168,21 @@ def _in_folder(stem: str, folder: str) -> Optional[tuple[str, str]]:
     if len(stem) > _MAX_NAME:
         return None
     if folder == "PERPS":
-        return (stem, "perp") if re.fullmatch(_COIN, stem) else None
+        # <COIN>, or <COIN>_<COIN> where two markets would have the same name
+        perp = re.fullmatch(rf"({_COIN})(?:_\1)?", stem)
+        return (perp.group(1), "perp") if perp else None
     if folder == "HIP3":
-        dex = _DEX_COIN.fullmatch(stem)
+        dex = re.fullmatch(rf"([a-z][a-z0-9]{{0,15}})_({_COIN})(?:_\1_\2)?", stem)
         return (f"{dex.group(1)}:{dex.group(2)}", dex.group(1)) if dex else None
     pair = re.fullmatch(rf"({_COIN})_({_COIN})", stem)
-    return (f"{pair.group(1)}/{pair.group(2)}", "spot") if pair else None
+    if pair:
+        return f"{pair.group(1)}/{pair.group(2)}", "spot"
+    # <BASE>_<QUOTE>_<N> where two pairs have the same tokens' names, and
+    # pair<N> for a pair whose tokens are not known: the venue's @<N>
+    index = re.fullmatch(rf"{_COIN}_{_COIN}_([0-9]{{1,6}})|pair([0-9]{{1,6}})", stem)
+    if index:
+        return f"@{index.group(1) or index.group(2)}", "spot"
+    return None
 
 
 def parse_orderlog_name(name: str) -> Optional[OrderLogName]:
@@ -187,10 +213,22 @@ def orderlog_stem(coin: str) -> str:
     return re.sub(r"[:@/]", "_", coin)
 
 
+def parse_wallets_name(name: str) -> Optional[str]:
+    """The day (``YYYYMMDD``) of a wallet file, ``WALLETS_HLC_<YYYYMMDD>.jsonl.lz4``, or None.
+
+    A day of the order log has one wallet file next to its folders: every
+    account with a balance at the start of the day (see :mod:`alphaquick.wallets`).
+    """
+    match = _WALLETS_FILE.match(_base(name))
+    return match.group(1) if match else None
+
+
 def file_kind(name: str) -> Optional[str]:
-    """``"orderlog"``, ``"l2"`` or None, from a file name."""
+    """``"orderlog"``, ``"l2"``, ``"wallets"`` or None, from a file name."""
     if parse_orderlog_name(name):
         return "orderlog"
+    if parse_wallets_name(name):
+        return "wallets"
     if parse_l2_name(name):
         return "l2"
     return None

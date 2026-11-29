@@ -3,8 +3,9 @@
 A file holds, in order: a META record (what the file is), for a HIP-4 outcome
 market with both books an OUTCOME record, then the BLOCK the day starts from
 (timed just before 00:00 UTC) followed by the resting book at 00:00 UTC as
-SNAPORDER records in queue order, then each block of the day: a BLOCK record
-followed by that block's ORDER events and TRADEs. USER records name each
+SNAPORDER records in queue order, in a perpetual market's file every
+account's position at 00:00 as POSITION records, then each block of the day:
+a BLOCK record followed by that block's ORDER events and TRADEs. USER records name each
 account before its first use, and carry the time of the block it first
 appears in, so the BLOCK records are the clock.
 
@@ -16,10 +17,11 @@ Apply them in file order, as :class:`Replay` does.
 
 Rebuild the book with :class:`Replay` (or :class:`OrderBook` directly)::
 
-    replay = Replay("BTC_HLC_20261101.bin.lz4")
+    replay = Replay("BTC_HLC_20261124.bin.lz4")
     for record in replay:          # each record is applied, then yielded
         ...
     replay.book.best_bid()
+    replay.positions               # perpetual files: every account's position now
 
 Files are published one folder per day and market type (in R2 under
 ``hyperliquid/hlc_v2/``): ``<YYYYMMDD>/PERPS/BTC_HLC_<YYYYMMDD>.bin.lz4``,
@@ -32,6 +34,7 @@ See https://docs.alphaquick.io/data/hyperliquid-order-log#format
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -52,6 +55,7 @@ KIND_TRADE = 19
 KIND_SNAPORDER = 20
 KIND_USER = 21
 KIND_OUTCOME = 22
+KIND_POSITION = 23
 
 #: Sides.
 BID = 1
@@ -184,12 +188,22 @@ class Tif(IntEnum):
 
 
 class OrderType(IntEnum):
+    """Order types. A triggered TRAILING_STOP_MARKET behaves like a STOP_MARKET, a
+    triggered TRAILING_STOP_LIMIT like a STOP_LIMIT."""
+
     LIMIT = 0
     MARKET = 1
     STOP_MARKET = 2
     STOP_LIMIT = 3
     TAKE_PROFIT_MARKET = 4
     TAKE_PROFIT_LIMIT = 5
+    TRAILING_STOP_MARKET = 6  #: a stop whose trigger follows the price
+    TRAILING_STOP_LIMIT = 7  #: a stop limit whose trigger follows the price
+    #: the exchange closing an account's position as it leaves a vault: a
+    #: reduce-only Ioc order that never rests
+    VAULT_CLOSE = 8
+    #: a type the format has no code for, only on orders that cannot rest or
+    #: trigger (such as Spot Dust Conversion)
     OTHER = 255
 
 
@@ -201,9 +215,11 @@ class TradeKind(IntEnum):
     SECOND_BOOK = 2  #: both orders on the second side's book
     MINT = 3  #: a buy on each book: a new pair of tokens was created
     MERGE = 4  #: a sell on each book: a pair was redeemed for its collateral
-    #: the maker order was not in the book, so its book is not known; system
-    #: prints (settlements, outcome actions) come out as this kind
+    #: the maker order was not in the book, so its book is not known
     UNKNOWN = 5
+    #: a system print (:attr:`Trade.is_system_print`): a settlement or an
+    #: outcome action the exchange booked without a match in the book
+    SYSTEM = 6
 
 
 def status_name(code: int) -> str:
@@ -222,6 +238,7 @@ _TRADE = struct.Struct("<hHqBBqqQQIIqq")  # header, takerSide, flags, px, sz, ma
 _SNAPORDER = struct.Struct("<hHqBBBxQqqI")  # header, side, tif, flags, pad, oid, px, sz, user
 _USER = struct.Struct("<hHqI20s")  # header, user id, address
 _OUTCOME_HEAD = struct.Struct("<hHqH")  # header, version
+_POSITION = struct.Struct("<hHqIBBHqqqQ")  # header, user, margin, reserved, leverage, size, entryNtl, isoRawUsd, settingNs
 
 _MAGIC = int.from_bytes(b"HLC1", "little")
 
@@ -370,7 +387,46 @@ class Outcome(NamedTuple):
         return OutcomeInfo.parse(self.text)
 
 
-OrderLogRecord = Union[Meta, Block, User, SnapOrder, Order, Trade, Outcome]
+#: POSITION margin modes.
+MARGIN_CROSS = 0
+MARGIN_ISOLATED = 1
+MARGIN_UNKNOWN = 255  #: no setting stored for the account: the exchange's default
+
+
+class Position(NamedTuple):
+    """An account's position in the file's instrument at 00:00 UTC (POSITION, kind 23).
+
+    Perpetual markets only (``PERPS``, ``HIP3`` files of the current build),
+    one record for each account that holds a position, after the day-start
+    book. Size and entry are exact at 00:00. The margin mode, leverage and
+    ``iso_raw_usd`` are the account's settings in the exchange's snapshot taken
+    at ``setting_ns``, the evening before; actions that change them are not in
+    the order log. :attr:`Replay.positions` follows every position through the day.
+    """
+
+    time: int
+    user_id: int
+    margin: int  #: MARGIN_CROSS, MARGIN_ISOLATED or MARGIN_UNKNOWN
+    leverage: int  #: 0 when none is stored
+    size: int  #: x10**8, signed: positive long, negative short
+    #: x10**8, in the market's collateral; the entry price is entry_notional / abs(size)
+    entry_notional: int
+    #: isolated margin: the exchange's ``rawUsd`` x10**8 (the margin less the
+    #: position's cost, so negative on a long); 0 for cross
+    iso_raw_usd: int
+    setting_ns: int  #: when margin, leverage and rawUsd were read, Unix nanoseconds
+
+    @property
+    def entry_price(self) -> Optional[int]:
+        """The entry price x10**8 (rounded down), or None when flat."""
+        return self.entry_notional * SCALE // abs(self.size) if self.size else None
+
+    @property
+    def is_isolated(self) -> bool:
+        return self.margin == MARGIN_ISOLATED
+
+
+OrderLogRecord = Union[Meta, Block, User, SnapOrder, Order, Trade, Outcome, Position]
 
 
 def read_orderlog(source: Source) -> Iterator[OrderLogRecord]:
@@ -382,6 +438,7 @@ def read_orderlog(source: Source) -> Iterator[OrderLogRecord]:
     """
     meta, block, order, trade = _META.unpack_from, _BLOCK.unpack_from, _ORDER.unpack_from, _TRADE.unpack_from
     snap, user, outcome_head = _SNAPORDER.unpack_from, _USER.unpack_from, _OUTCOME_HEAD.unpack_from
+    position = _POSITION.unpack_from
     make_block, make_order, make_trade, make_snap = Block._make, Order._make, Trade._make, SnapOrder._make
     head = _HEAD.unpack_from
     for buf in iter_blocks(source):
@@ -424,6 +481,10 @@ def read_orderlog(source: Source) -> Iterator[OrderLogRecord]:
                 _, _, time, version = outcome_head(buf, at)
                 text = bytes(buf[at + 14:at + size]).decode("utf-8", "replace")
                 yield Outcome(time, version, text)
+            elif kind == KIND_POSITION:
+                _need(kind, size, 52)
+                _, _, time, user_id, margin, _reserved, leverage, *rest = position(buf, at)
+                yield Position(time, user_id, margin, leverage, *rest)
 
 
 def _need(kind: int, size: int, minimum: int) -> None:
@@ -522,10 +583,13 @@ def trade_kind(trade_flags: int, taker_side: int, maker_flags: Optional[int]) ->
     """What a trade of an outcome file did.
 
     ``maker_flags`` are the maker order's flags as it rests in the book before
-    the trade (None when it is not there). Both orders on one book exchanged
-    tokens; a taker and maker on different books minted a pair when the
-    taker's order, as placed, was a buy, and merged one when it was a sell.
+    the trade (None when it is not there). A system print (direction bits 3)
+    is :attr:`TradeKind.SYSTEM`. Both orders on one book exchanged tokens; a
+    taker and maker on different books minted a pair when the taker's order,
+    as placed, was a buy, and merged one when it was a sell.
     """
+    if (trade_flags >> TRADE_DIRECTION_SHIFT) & 3 == TRADE_SYSTEM_PRINT:
+        return TradeKind.SYSTEM
     if maker_flags is None:
         return TradeKind.UNKNOWN
     taker_second = bool(trade_flags & TRADE_SECOND_SIDE)
@@ -719,6 +783,11 @@ class OrderBook:
         """The best ask price (x10**8), or None."""
         return self.asks.best()
 
+    def mid(self) -> Optional[int]:
+        """The mid price x10**8 (rounded down), or None unless both sides have orders."""
+        bid, ask = self.bids.best(), self.asks.best()
+        return None if bid is None or ask is None else (bid + ask) // 2
+
     def queue(self, side: int, price: int, second_side: bool = False) -> list[RestingOrder]:
         """The orders resting at a price, front of the queue first.
 
@@ -779,6 +848,119 @@ class OrderBook:
 
 
 # --------------------------------------------------------------------------
+# Positions (perpetual files)
+# --------------------------------------------------------------------------
+
+
+def position_fill(size: int, entry: int, delta: int, price: int) -> tuple[int, int, int]:
+    """One fill on a position, as the exchange does it.
+
+    ``size`` and ``delta`` are signed x10**8 (``delta`` positive for a buy),
+    ``price`` x10**8, and ``entry`` the entry notional in the exchange's own
+    integer, x10**6 of the collateral (a POSITION record's ``entry_notional``
+    // 100). Returns ``(size, entry, closed)`` after the fill, ``closed`` being
+    the part of the old position the fill closed (x10**8, not signed).
+
+    Adding to a position adds the fill's notional, rounded down; reducing it
+    keeps the entry price, scaling the notional by the remaining fraction in
+    64-bit floating point as the exchange does; going through zero starts a
+    new entry at the fill price.
+    """
+    new = size + delta
+    if size == 0 or (size > 0) == (delta > 0):
+        entry += price * abs(delta) // 10**10
+        closed = 0
+    elif abs(delta) <= abs(size):
+        entry = math.floor(entry * (abs(new) / abs(size)))
+        closed = abs(delta)
+    else:
+        entry = price * abs(new) // 10**10
+        closed = abs(size)
+    return new, (entry if new else 0), closed
+
+
+class AccountPosition:
+    """One account's position in a perpetual market, followed through the day.
+
+    Sizes, prices and money are integers x10**8 (money in the market's
+    collateral, USDC for the main dex). PnL is before fees and funding, which
+    the files do not hold.
+    """
+
+    __slots__ = ("user_id", "size", "_entry", "realized", "start_size", "start_entry_notional",
+                 "margin", "leverage", "fills", "entry_known")
+
+    def __init__(self, user_id: int, size: int = 0, entry_notional: int = 0, margin: int = MARGIN_UNKNOWN,
+                 leverage: int = 0) -> None:
+        self.user_id = user_id
+        self.size = size  #: x10**8, signed: positive long, negative short
+        self._entry = entry_notional // 100  # the exchange's integer, x10**6
+        #: realized PnL since 00:00 x10**8: (fill price - entry price) x closed size
+        #: for a long, the opposite for a short, summed (Hyperliquid's closed PnL)
+        self.realized = 0
+        self.start_size = size  #: the position at 00:00 x10**8 (its POSITION record; 0 without one)
+        self.start_entry_notional = entry_notional  #: its entry notional at 00:00 x10**8
+        self.margin = margin  #: from the POSITION record: MARGIN_CROSS, MARGIN_ISOLATED or MARGIN_UNKNOWN
+        self.leverage = leverage  #: from the POSITION record, 0 when none is stored
+        self.fills = 0  #: fills since 00:00
+        #: False when the entry is not known: the file has no POSITION records
+        #: (perpetual files published before 29 November 2026) and the account
+        #: held a position before its first fill, or a fill's start position
+        #: disagreed with the rebuilt one (never in a published file)
+        self.entry_known = True
+
+    @property
+    def entry_notional(self) -> int:
+        """The entry notional x10**8: the exchange's x10**6 integer times 100."""
+        return self._entry * 100
+
+    @property
+    def entry_price(self) -> Optional[int]:
+        """The entry price x10**8 (rounded down), or None when flat or not known."""
+        if not self.size or not self.entry_known:
+            return None
+        return self._entry * 100 * SCALE // abs(self.size)
+
+    def unrealized(self, mark: int) -> Optional[int]:
+        """Unrealized PnL x10**8 at a mark price x10**8 (the files hold no mark price:
+        take the book's :meth:`OrderBook.mid`). None when the entry is not known."""
+        if not self.entry_known:
+            return None
+        if not self.size:
+            return 0
+        return self.size * mark // SCALE - (1 if self.size > 0 else -1) * self._entry * 100
+
+    def start_unrealized(self, mark: int) -> int:
+        """The 00:00 position's unrealized PnL x10**8 at a mark price (the 00:00 mark)."""
+        if not self.start_size:
+            return 0
+        return self.start_size * mark // SCALE - (1 if self.start_size > 0 else -1) * self.start_entry_notional
+
+    def day_pnl(self, mark: int, start_mark: int) -> Optional[int]:
+        """PnL since 00:00 x10**8: realized + unrealized at ``mark`` - unrealized at 00:00 at ``start_mark``."""
+        now = self.unrealized(mark)
+        return None if now is None else self.realized + now - self.start_unrealized(start_mark)
+
+    def fill(self, delta: int, price: int) -> None:
+        """Apply one fill: ``delta`` x10**8 signed (positive for a buy), ``price`` x10**8."""
+        old_size, old_entry = self.size, self._entry
+        self.size, self._entry, closed = position_fill(old_size, old_entry, delta, price)
+        self.fills += 1
+        if closed and self.entry_known:
+            # the entry notional the closed part carried, as the exchange removed it
+            removed = old_entry - (self._entry if abs(delta) <= abs(old_size) else 0)
+            sign = 1 if old_size > 0 else -1
+            self.realized += sign * (price * closed - removed * 100 * SCALE) // SCALE
+        if not self.entry_known and (self.size == 0 or (old_size > 0) != (self.size > 0)):
+            self.entry_known = True  # flat, or a new entry at the fill price
+
+    def __repr__(self) -> str:
+        entry = self.entry_price
+        return (f"AccountPosition(user={self.user_id}, size={self.size / SCALE:g}, "
+                f"entry={'?' if entry is None else f'{entry / SCALE:g}'}, realized={self.realized / SCALE:g})")
+
+
+# --------------------------------------------------------------------------
 # Replay: records applied in order, with the state a reader needs
 # --------------------------------------------------------------------------
 
@@ -796,6 +978,16 @@ class Replay:
 
     For an outcome file the book keeps one queue per side book at each price
     (``OrderBook(outcome=True)``, set from the META record).
+
+    In a perpetual market's file (``PERPS``, ``HIP3``: META ``dex`` not 254)
+    the replay also follows every account's position (:attr:`positions`): it
+    starts from the POSITION records at 00:00 and applies every fill (system
+    prints too) with the exchange's entry rule. Each TRADE carries both
+    accounts' position before it; a disagreement with the rebuilt position
+    is counted in :attr:`position_mismatches` (0 on every published file) and
+    the account goes on from the trade's figure with its entry not known. In
+    spot and HIP-4 files a trade's start position is a token balance, not a
+    position, and nothing is followed (:attr:`tracks_positions` is False).
     """
 
     def __init__(self, source: Source) -> None:
@@ -806,6 +998,15 @@ class Replay:
         self.accounts: dict[int, str] = {}
         self.block: Optional[Block] = None
         self.last_trade_kind: TradeKind = TradeKind.NONE
+        #: perpetual files: user id -> position, for every account with a
+        #: POSITION record or a fill so far (flat ones included: they keep
+        #: their realized PnL)
+        self.positions: dict[int, AccountPosition] = {}
+        #: fills whose start position differed from the rebuilt one
+        self.position_mismatches = 0
+        #: True in a perpetual market's file, once its META record is read
+        self.tracks_positions = False
+        self._seeded = False  # the file has POSITION records
         self._outcome_file = False
         self._reader: Optional[Iterator[OrderLogRecord]] = None
         self._pending: Optional[OrderLogRecord] = None
@@ -868,6 +1069,8 @@ class Replay:
         elif kind is Trade:
             if self._outcome_file:
                 self.last_trade_kind = trade_kind(record.flags, record.taker_side, self._maker_flags(record))  # type: ignore[arg-type, union-attr]
+            elif self.tracks_positions:
+                self._fill_positions(record)  # type: ignore[arg-type]
             self.book.apply_trade(record)  # type: ignore[arg-type]
         elif kind is Block:
             self.block = record  # type: ignore[assignment]
@@ -880,8 +1083,38 @@ class Replay:
             self.meta = record  # type: ignore[assignment]
             self._outcome_file = record.is_outcome  # type: ignore[union-attr]
             self.book.outcome = self._outcome_file  # one queue per side book in an outcome file
+            self.tracks_positions = record.dex != DEX_SPOT and not self._outcome_file  # type: ignore[union-attr]
         elif kind is Outcome:
             self.outcome = record.info()  # type: ignore[union-attr]
+        elif kind is Position:
+            if self.tracks_positions:
+                self._seeded = True
+                self.positions[record.user_id] = AccountPosition(  # type: ignore[union-attr]
+                    record.user_id, record.size, record.entry_notional, record.margin, record.leverage)  # type: ignore[union-attr]
+
+    def _fill_positions(self, trade: Trade) -> None:
+        taker_buys = trade.taker_side == BID
+        same = trade.maker_user_id == trade.taker_user_id
+        for second, (user_id, start, buys) in enumerate(((trade.maker_user_id, trade.maker_position, not taker_buys),
+                                                         (trade.taker_user_id, trade.taker_position, taker_buys))):
+            if second and same:
+                start = self.positions[user_id].size  # both start positions are from before the trade
+            position = self.positions.get(user_id)
+            if position is None:
+                position = self.positions[user_id] = AccountPosition(user_id)
+                if start and not self._seeded:
+                    # a file without POSITION records: the position before the
+                    # first fill is known, its entry is not
+                    position.size = position.start_size = start
+                    position.entry_known = False
+            if position.size != start:
+                self.position_mismatches += 1
+                position.size, position._entry, position.entry_known = start, 0, False
+            position.fill(trade.size if buys else -trade.size, trade.price)
+
+    def position(self, user_id: int) -> Optional[AccountPosition]:
+        """An account's position (perpetual files), or None when it has neither a POSITION record nor a fill yet."""
+        return self.positions.get(user_id)
 
     def _maker_flags(self, trade: Trade) -> Optional[int]:
         if not trade.flags & TRADE_MAKER_OID:

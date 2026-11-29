@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.3.0 (2026-11-29)
+
+For the order-log files published from 29 November 2026 (positions at 00:00
+in every perpetual market's file, a wallet file per day) and the free samples
+of 24 and 27 November 2026.
+
+Order log:
+
+- **Positions.** New record `orderlog.Position` (kind 23, `KIND_POSITION`):
+  an account's position at 00:00 in a perpetual market's file (`user_id`,
+  `margin` (`MARGIN_CROSS`, `MARGIN_ISOLATED`, `MARGIN_UNKNOWN`), `leverage`,
+  `size`, `entry_notional`, `iso_raw_usd`, `setting_ns`, `entry_price`,
+  `is_isolated`). `Replay` follows every position through the day in `PERPS`
+  and `HIP3` files: `Replay.positions` (user id -> `AccountPosition`),
+  `Replay.position(user_id)`, `Replay.position_mismatches`,
+  `Replay.tracks_positions`. `AccountPosition` has `size`, `entry_price`,
+  `entry_notional`, `realized`, `unrealized(mark)`, `start_unrealized(mark)`,
+  `day_pnl(mark, start_mark)`, `start_size`, `start_entry_notional`,
+  `margin`, `leverage`, `fills` and `entry_known`; `orderlog.position_fill`
+  is the exchange's entry rule. `OrderBook.mid()`. `frames.positions_frame`
+  and the command `alphaquick positions FILE --at HH:MM[:SS] [--top N]
+  [--account ADDRESS]` (unrealized PnL at the mid). On the free xyz:CL
+  sample every fill's start position agrees with the rolled one, and 2,188
+  positions are open at the end. Spot and HIP-4 files are not rolled: their
+  start positions are token balances. `alphaquick info` prints the positions
+  of a perpetual file.
+- **System prints** have their own trade kind, `TradeKind.SYSTEM` (0.2.0:
+  `UNKNOWN`); `frames.orderlog_trades` has `kind == "system"` for them, and
+  `alphaquick info` counts them in every file.
+- **Order types** 6 `TRAILING_STOP_MARKET`, 7 `TRAILING_STOP_LIMIT` and
+  8 `VAULT_CLOSE`.
+- **Wallet file**: `alphaquick.wallets` reads `WALLETS_HLC_<day>.jsonl.lz4`
+  (`meta`, `read`, `load`, `count`); `names.parse_wallets_name`;
+  `names.file_kind` and `detect` give `"wallets"`; `alphaquick info` and
+  `dump` read it, and `book`, `positions` and `to-parquet` say what it is.
+- **Names of the published layout**: one folder per market type in each day,
+  `PERPS/BTC_…`, `HIP3/xyz_CL_…`, `SPOT/PURR_USDC_…` and
+  `HIP4/<title>_id<outcome id>_…`. `names.parse_orderlog_name` lets the
+  folder decide the type (`names.orderlog_coin(stem, folder)`,
+  `names.ORDERLOG_FOLDERS`); `<title>_id<N>` is the outcome `HIP4:<N>` and
+  may be longer than 80 characters (titles are never shortened);
+  `outcome_id<N>` is a market without a title; `<title>_id<N>_side<S>` is
+  one side's book (`#<10N+S>`); `SPOT/pair<N>` and a venue id after a name
+  two markets share (`SPOT/HYPE_USDC_232`) read as `@<N>`. Spot files read
+  as their tokens (`PURR/USDC`, `HYPE/USDC`). Names of the earlier layout
+  read as before.
+
+L2:
+
+- Venue codes from 26 November 2026: `BINANCE_BBO_USDM`,
+  `BINANCE_BBO_COINM`, `BINANCE_BBO_SPOT` and `HYPERLIQUID_BBO`, longest
+  first (`HYPERLIQUID_bbo`, not a published code, is still read).
+
+Samples and tests:
+
+- `alphaquick.samples` lists the free samples of 24 November 2026
+  (`orderlog-purr`, `orderlog-hip4` (now the Arsenal market),
+  `orderlog-xyz-cl`, `orderlog-btc`) and of 27 November 2026
+  (`l2-btc-hyperliquid` and `-continuity`, `l2-btc-hyperliquid-bbo`,
+  `l2-btc-okx`, `l2-solusdt-binance`, `l2-solusdt-binance-bbo`), with sizes
+  and SHA-256, cached under their folders (`Sample.relative_path`). The
+  first-build ZEC sample and the files of 1 November and 23 October are no
+  longer listed (they stay downloadable at their addresses).
+- The sample tests read PURR/USDC, the Arsenal HIP-4 market and Hyperliquid
+  BTC L2 with the gaps of its continuity file (`ALPHAQUICK_FETCH_SAMPLES=1`),
+  and xyz:CL's positions (`ALPHAQUICK_FETCH_SAMPLES=all`).
+
 ## 0.2.0 (2026-11-25)
 
 Reads the files of the current order-log converter (`hyperliquid/hlc_v2/`)
@@ -27,20 +94,11 @@ Order log:
   only orders of the same book. `queue(side, price, second_side=False)` picks
   the book; `frames.book_frame` gains a `second_side` column for such books,
   and `alphaquick book --queue` lists both queues.
-- File names of the published layout: one folder per market type in each
-  day, `PERPS/BTC_…`, `HIP3/xyz_NVDA_…`, `SPOT/HYPE_USDC_…` and
-  `HIP4/<title>_id<outcome id>_…`. `names.parse_orderlog_name` lets the
-  folder decide the type (`names.orderlog_coin(stem, folder)`,
-  `names.ORDERLOG_FOLDERS`); a bare `<title>_id<N>` is the outcome
-  `HIP4:<N>` and may be longer than 80 characters (titles are never
-  shortened); `SPOT/HYPE_USDC` reads `HYPE/USDC` (the venue's `@107` is in
-  META and `INSTRUMENTS_HLC_<day>.json`). Names of the earlier, unpublished
-  layout (`_107`, `HIP4_<id>[_<short name>]`, `#<id><side>`) read as before.
 - A file named `HIP4_<id>_HLC_<day>.bin.lz4` (no short name) is an outcome
   file, not the spot pair `HIP4/<id>`.
 - Documented: `Block.local_time_ns` equals the block time; `Meta.dex` (254
   for spot and HIP-4, `DEX_SPOT`) and the `HIP4:<id>` coin; the 400 ms limit
-  of queue order (priority fees); the folders of a day.
+  of queue order (priority fees); the `hip4/` folder.
 
 L2:
 
@@ -57,7 +115,7 @@ L2:
 - `l2.book_at` (and `alphaquick book`) decide where to stop on depth updates
   only: a trade stamped a little later no longer ends the book early.
   `l2.replay_into` applies events to a book up to a moment.
-- The venue `HYPERLIQUID_BBO` in file names.
+- The venue `HYPERLIQUID_bbo` in file names.
 - Corrected: `trade_id` is the trade's number in the file, not the venue's id
   (it can repeat in files up to 2026-11-25); trade sides are 1 or 2 only;
   `uncross` is for BINANCE_USDM and ASTER files up to 2026-11-25, which hold

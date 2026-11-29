@@ -6,8 +6,10 @@ Read [AlphaQuick](https://alphaquick.io) market data files in Python:
   day, from Binance, Bybit, OKX, Hyperliquid, Lighter, Aster, Upbit, Bithumb and
   dYdX.
 - **Hyperliquid order log** (Level 3): every order and every trade of one
-  instrument for a day, with accounts and queue positions. It covers
-  perpetuals, HIP-3 markets, spot and HIP-4 outcome (prediction) markets.
+  instrument for a day, with accounts and queue positions, and in a perpetual
+  market's file every account's position. It covers perpetuals, HIP-3
+  markets, spot and HIP-4 outcome (prediction) markets. Each day also has a
+  wallet file: every account with a balance at 00:00.
 
 The package reads the files, rebuilds the order book (price levels for L2;
 individual orders in queue order for the order log) and turns them into
@@ -28,21 +30,39 @@ The free sample files need no account. List them, fetch one, look inside:
 ```console
 $ alphaquick samples
 $ alphaquick samples fetch orderlog-hip4
-~/.cache/alphaquick/samples/HIP4_3600_Fed-Oct-no-change_HLC_20261023.bin.lz4
-$ alphaquick info ~/.cache/alphaquick/samples/HIP4_3600_Fed-Oct-no-change_HLC_20261023.bin.lz4
-HIP4_3600_Fed-Oct-no-change_HLC_20261023.bin.lz4  (0.8 MB)
-Order log: Federal Reserve's Open Market Committee October 2026 rate decision — No change (outcome), day 20261023, starts from block 1,193,705,504
-HIP-4 outcome market 3600, question: Federal Reserve's Open Market Committee October 2026 rate decision
+~/.cache/alphaquick/samples/hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4
+$ alphaquick info ~/.cache/alphaquick/samples/hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4
+2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4  (1.0 MB)
+Order log: 2026/2027 UEFA Champions League winner — Arsenal (outcome), day 20261124, starts from block 1,232,413,170
+HIP-4 outcome market 1481, question: 2026/2027 UEFA Champions League winner
   sides: Yes / No; prices are Yes's, as shares of 1
-241 orders resting at 00:00 UTC, 16,537 blocks, 23,765 order events, 3,279 trades, 82 accounts
-blocks from 2026-10-22 23:59:59.773167 to 2026-10-23 23:59:59.679527 UTC
-order events: open 8,997, insufficientSpotBalanceRejected 5,738, canceled 5,649, filled 3,326, badAloPxRejected 30, iocCancelRejected 14
-trades: first book 183, merge 734, mint 552, second book 1,810
-book at the end: best bid 0.93451, best ask 0.93452, 213 bid / 39 ask orders
+102 orders resting at 00:00 UTC, 15,106 blocks, 22,462 order events, 1,748 trades, 84 accounts
+blocks from 2026-11-23 23:59:59.949468 to 2026-11-24 23:59:51.289252 UTC
+order events: open 10,132, canceled 8,296, iocCancelRejected 2,096, filled 1,833, insufficientSpotBalanceRejected 74, insufficientWeiCanceled 22
+trades: first book 127, merge 733, mint 669, second book 209, system 10
+book at the end: best bid 0.14827, best ask 0.14842, 42 bid / 34 ask orders
 ```
 
-Whole days of other instruments (BTC, `xyz:CL`, Binance BTCUSDT, …) are on
-[alphaquick.io/data](https://alphaquick.io/data) under **Free samples**. The
+The samples (`alphaquick samples` lists them; each is cached under its folder
+on alphaquick.io):
+
+| Name | File | Size |
+|---|---|---|
+| `orderlog-purr` | `hyperliquid-orderlog/SPOT/PURR_USDC_HLC_20261124.bin.lz4`: PURR/USDC spot, 24 Nov 2026 | 15 MB |
+| `orderlog-hip4` | `hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4`: a HIP-4 market, both books | 1 MB |
+| `orderlog-xyz-cl` | `hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4`: xyz:CL (HIP-3), with the 00:00 positions | 470 MB |
+| `orderlog-btc` | `hyperliquid-orderlog/PERPS/BTC_HLC_20261124.bin.lz4`: BTC perpetual, with the 00:00 positions | 3.2 GB |
+| `l2-btc-hyperliquid` (and `-continuity`) | `l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4` and its continuity file | 11 MB |
+| `l2-btc-hyperliquid-bbo` | `l2-depth-trades/BTC_HYPERLIQUID_BBO_20261127.bin.lz4`: best bid and offer | 16 MB |
+| `l2-btc-okx` | `l2-depth-trades/BTC-USDT-SWAP_OKX_20261127.bin.lz4` | 84 MB |
+| `l2-solusdt-binance` | `l2-depth-trades/SOLUSDT_BINANCE_USDM_20261127.bin.lz4` | 216 MB |
+| `l2-solusdt-binance-bbo` | `l2-depth-trades/SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4`: best bid and offer | 129 MB |
+
+Sizes in MB of 10⁶ bytes. Every sample but BTC has its SHA-256 pinned in
+`alphaquick.samples`, and downloads are limited to 30 an hour per address.
+
+They are also on [alphaquick.io/data](https://alphaquick.io/data) under
+**Free samples**. The
 full catalogue needs a subscription; see
 [Market data downloads](https://docs.alphaquick.io/data/overview).
 
@@ -51,26 +71,39 @@ full catalogue needs a subscription; see
 ```console
 $ alphaquick info FILE                           # what the file holds
 $ alphaquick book FILE --at 12:00 --queue 3      # the book at 12:00 UTC, with the queue at the best prices (warns inside a gap)
+$ alphaquick positions FILE --at 12:00 --top 5   # perpetual order log: the largest positions at 12:00 UTC
 $ alphaquick dump FILE --type trade --limit 5    # records as JSON lines, for any other tool
 $ alphaquick to-parquet FILE -o out/ --orders    # trades (and order events, or L2 quotes) as Parquet
 $ alphaquick samples [fetch NAME]                # the free samples
 ```
 
 ```console
-$ alphaquick book xyz_CL_HLC_20261101.bin.lz4 --at 12:00 --levels 3 --queue 2
-book at 2026-11-01 12:00:00.000000 UTC
+$ alphaquick book xyz_CL_HLC_20261124.bin.lz4 --at 12:00 --levels 3 --queue 2
+book at 2026-11-24 12:00:00.000000 UTC
  orders         bid size            bid | ask            ask size         orders
-      1          111.247         102.58 | 102.59         848.857          15
-      4           13.918         102.57 | 102.6          270.685          12
-      8          109.375         102.56 | 102.61         659.845          8
+      5           32.536         80.388 | 80.389         0.519            1
+      1           58.823         80.385 | 80.394         6.126            1
+      2           34.879         80.384 | 80.395         0.502            1
 
-queue at the best bid 102.58, front first:
-    1.        111.247  0x7fdafde5cfb5465924316eced2d3715494c517d1  oid 591900215220
+queue at the best bid 80.388, front first:
+    1.          6.499  0x793660578d2628b0ec7e0e2b5c75a4847ae80706  oid 615098304050
+    2.          6.499  0x0b1ace05eb9ef1c3a1951b763700ecad24f27741  oid 615098304159
 
-queue at the best ask 102.59, front first:
-    1.        518.792  0xce975678a14f17a15c946b95704744cd7c677e78  oid 591898455859
-    2.          4.875  0x1093158be05ea51ea3c505ea03390569044a7f3f  oid 591898464249
+queue at the best ask 80.389, front first:
+    1.          0.519  0xc0943e39f4e58ce10719a10c685879fd6c5fcd68  oid 614956892429
 ```
+
+```console
+$ alphaquick positions xyz_CL_HLC_20261124.bin.lz4 --at 12:00 --top 3
+positions at 2026-11-24 11:59:59.962536 UTC (block 1,233,015,943): 2,247 open, 1,559 long and 688 short; mid 80.3885
+side               size          entry       unrealized   realized today  account
+short       120,000.008    92.80740993     1,490,269.29             0.00  0xebe126adabe1a8f08d3ce53b45e7cc994ca14070
+short        88,177.143    80.71939864        29,177.70        68,394.02  0x46921f6961bdb411b756c9712f6bdb58fbd9164f
+short        87,999.994    88.41433313       706,273.27             0.00  0xc5682e404f3d68ea4b461f0a22dfe8d7155de86a
+```
+
+`alphaquick info` also reads a day's wallet file (`WALLETS_HLC_<day>.jsonl.lz4`)
+and `alphaquick dump` gives its lines.
 
 ## In Python
 
@@ -86,7 +119,7 @@ import alphaquick as aq
 from alphaquick import l2
 
 book = aq.L2Book()
-for event in aq.read_l2("BTCUSDT_BINANCE_USDM_20261126.bin.lz4", continuity="auto"):
+for event in aq.read_l2("BTC_HYPERLIQUID_20261127.bin.lz4", continuity="auto"):
     if type(event) is l2.Trade:
         print(event.datetime, event.price / aq.SCALE, event.volume / aq.SCALE, event.side)
     else:
@@ -130,8 +163,8 @@ from datetime import datetime, timezone
 import alphaquick as aq
 from alphaquick import orderlog as ol
 
-replay = aq.Replay("xyz_CL_HLC_20261101.bin.lz4")
-noon = aq.datetime_to_ticks(datetime(2026, 11, 1, 12, tzinfo=timezone.utc))
+replay = aq.Replay("xyz_CL_HLC_20261124.bin.lz4")
+noon = aq.datetime_to_ticks(datetime(2026, 11, 24, 12, tzinfo=timezone.utc))
 replay.run(until=noon)                      # the book as it stood at 12:00 UTC
 
 book = replay.book
@@ -154,7 +187,7 @@ for record in replay:
 ```
 
 `aq.read_orderlog(path)` yields the records without keeping a book: `Meta`,
-`Block`, `User`, `SnapOrder`, `Order`, `Trade` and `Outcome`. The status, time
+`Block`, `User`, `SnapOrder`, `Position`, `Order`, `Trade` and `Outcome`. The status, time
 in force and order type codes are in `ol.Status`, `ol.Tif` and `ol.OrderType`;
 `ol.status_name(code)` gives Hyperliquid's name, and `ol.REMOVING_STATUSES` and
 `ol.REJECT_STATUSES` say which statuses take an order off the book and which
@@ -183,9 +216,62 @@ price placed less than 400 ms apart: there the exchange sorts post-only
 orders by the priority fee their senders paid, which is not in the data.
 Prices, sizes and which orders rest are exact.
 
+Order types 6 to 8 are `ol.OrderType.TRAILING_STOP_MARKET`,
+`TRAILING_STOP_LIMIT` (once triggered, a stop market or stop limit) and
+`VAULT_CLOSE` (the exchange closing a position as an account leaves a vault:
+a reduce-only Ioc order that never rests).
+
 `Block.local_time_ns` equals the block time in current files (no receive time
 is published). `Meta.dex` is 0 for the main perpetuals, the deployer's dex for
 HIP-3 markets and 254 for spot pairs and HIP-4 outcome files.
+
+### Order log: positions and PnL (perpetual markets)
+
+A perpetual market's file (`PERPS/`, `HIP3/`) holds every account's position
+at 00:00 UTC as `ol.Position` records (size, entry notional, margin mode,
+leverage), and every trade carries both accounts' position before it. The
+replay rolls each position through the fills with the exchange's entry rule
+(`ol.position_fill`), so `replay.positions` is every account's position at
+the moment the replay stands:
+
+```python
+replay = aq.Replay("xyz_CL_HLC_20261124.bin.lz4").run(until=noon)
+mid = replay.book.mid()                    # the files hold no mark price
+held = sorted((p for p in replay.positions.values() if p.size), key=lambda p: -abs(p.size))
+for p in held[:3]:
+    print(replay.address(p.user_id), p.size / aq.SCALE, p.entry_price / aq.SCALE,
+          p.unrealized(mid) / aq.SCALE, p.realized / aq.SCALE)
+assert replay.position_mismatches == 0     # every fill's start position agrees with the rolled one
+frames.positions_frame(replay)             # the same as a DataFrame, largest first
+```
+
+Each `ol.AccountPosition` has `size`, `entry_price`, `entry_notional`,
+`realized` (since 00:00), `unrealized(mark)`, `day_pnl(mark, start_mark)`,
+`start_size`, `margin`, `leverage` and `fills`, all integers × 10⁸ and before
+fees and funding. On the free xyz:CL sample every fill agrees, and at the
+end 2,188 positions are open, the largest a short of 120,000 at 92.8074.
+Spot and HIP-4 files are not rolled (`replay.tracks_positions` is False):
+there a trade's start position is the account's token balance. Perpetual
+files published before 29 November 2026 have no POSITION records: an
+account that held a position before its first fill has
+`entry_known == False` until it goes flat.
+
+### Wallets at the start of the day
+
+`WALLETS_HLC_<day>.jsonl.lz4`, next to a day's folders, is one LZ4 frame of
+JSON lines: every account with a balance at 00:00, its perpetual collateral,
+spot balances, sub-accounts, API agents, vaults, referrer and fee rates.
+
+```python
+from alphaquick import wallets
+
+header = wallets.meta("WALLETS_HLC_20261124.jsonl.lz4")   # the day, the snapshot, dexes, tokens
+for wallet in wallets.read("WALLETS_HLC_20261124.jsonl.lz4"):
+    usdc = wallet.get("spot", {}).get("USDC")              # [total, on hold], decimal strings
+```
+
+`wallets.load(path)` gives `(meta, {address: wallet})` for the whole file
+(about 2.5 million accounts) and `wallets.count(path)` the number of accounts.
 
 ### HIP-4 outcome (prediction) markets
 
@@ -195,7 +281,8 @@ a share of 1, and an order of the second side's book is shown flipped at
 `1 − price` with `ol.ORDER_SECOND_SIDE` set. `ol.as_placed(side, price, flags)`
 undoes that. For each trade, `replay.last_trade_kind` says what it did:
 `MINT` (a buy on each book created a pair), `MERGE` (a sell on each redeemed
-one), `FIRST_BOOK` or `SECOND_BOOK` (tokens changed hands on one book).
+one), `FIRST_BOOK` or `SECOND_BOOK` (tokens changed hands on one book), or
+`SYSTEM` (a system print: a settlement or outcome action).
 `replay.outcome` holds the market's name, its sides and, once settled, the
 result (`replay.meta.coin` is `HIP4:<outcome id>`). Positions in a trade
 (`maker_position`, `taker_position`) are in the token of each order's own book.
@@ -217,10 +304,13 @@ Order-log files are published one folder per day and market type
 
 | Folder | File name | Example |
 |---|---|---|
-| `PERPS/` | `<COIN>_HLC_<day>.bin.lz4` | `BTC_HLC_20261119.bin.lz4`, `kPEPE_…` |
-| `HIP3/` | `<dex>_<COIN>_HLC_<day>.bin.lz4` | `xyz_NVDA_…` is `xyz:NVDA` |
+| `PERPS/` | `<COIN>_HLC_<day>.bin.lz4` | `BTC_HLC_20261124.bin.lz4`, `kPEPE_…` |
+| `HIP3/` | `<dex>_<COIN>_HLC_<day>.bin.lz4` | `xyz_CL_…` is `xyz:CL` |
 | `SPOT/` | `<BASE>_<QUOTE>_HLC_<day>.bin.lz4` | `HYPE_USDC_…` is `@107`; `PURR_USDC_…` is `PURR/USDC` |
-| `HIP4/` | `<title>_id<outcome id>_HLC_<day>.bin.lz4` | `BTC-touches-60000-by-2026-12-01-0000-UTC_id37348_…` |
+| `HIP4/` | `<title>_id<outcome id>_HLC_<day>.bin.lz4` | `2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_…` |
+
+Next to the folders, `WALLETS_HLC_<day>.jsonl.lz4` is the wallet file
+(`names.parse_wallets_name`, `names.file_kind` gives `"wallets"`).
 
 A HIP-4 title is written with `22:50` as `2250`, `$` left out and every other
 run of characters but letters, digits and dots inside numbers as `-`; it is
@@ -244,7 +334,11 @@ names.parse_orderlog_name("BTC-touches-60000-by-2026-12-01-0000-UTC_id37348_HLC_
 ```
 
 A spot pair reads as its tokens (`HYPE/USDC`), not the venue's `@107`, which
-is in META and INSTRUMENTS.
+is in META and INSTRUMENTS. A market missing from the exchange's registry is
+`outcome_id<N>`. Names the converter can write but no published day holds
+read too: `<title>_id<N>_side<S>` (one side's book, `#<10N+S>`),
+`SPOT/pair<N>`, and a venue id after a name two markets share
+(`SPOT/HYPE_USDC_232` is `@232`).
 
 ### pandas and Parquet
 
@@ -255,6 +349,7 @@ trades = frames.orderlog_trades(path)     # time, block, price, size, taker_side
 orders = frames.orderlog_orders(path, include_rejects=False)
 quotes = frames.l2_quotes(l2_path)        # best bid and ask after each consistent update
 book = frames.book_frame(replay.book, replay.accounts)   # every resting order with its place in the queue
+held = frames.positions_frame(replay)    # perpetual files: every open position, entry, realized and unrealized PnL
 trades.to_parquet("trades.parquet")
 ```
 
@@ -271,19 +366,18 @@ it holds, with a warning.
 
 ## Speed
 
-One core of a recent laptop, Python 3.13:
+One core of an Apple-silicon laptop, Python 3.13, the free samples (sizes in
+MB of 1024 x 1024 bytes, as on alphaquick.io):
 
-Sizes are in MB of 1024 × 1024 bytes, as on alphaquick.io.
-
-| File | Size | Reading every record | Rebuilding the order book |
+| File | Size | Reading every record | Rebuilding the book (and the positions) |
 |---|---|---|---|
-| Order log, `xyz:CL`, one day | 88 MB | 2.4 s (5.3 million records) | 5.0 s |
-| L2, Hyperliquid `BTC`, one day | 9 MB | 0.3 s (650,000 records) | |
+| Order log, `xyz:CL`, 24 Nov 2026 | 447 MB | 11.5 s (22.7 million records) | 26.5 s, book and 3,058 accounts' positions; 34 MB of memory |
+| L2, Hyperliquid `BTC`, 27 Nov 2026 | 10.8 MB | 0.3 s (815,000 records) | 0.7 s, with the gaps of its continuity file |
 
-Time grows with the number of records; a day of BTC (2 GB of order log) takes a
-few minutes. Files are read one block at a time, so memory stays small apart
-from the book and what you keep. For large backtests, the Rust crate below
-reads the same files much faster.
+Time grows with the number of records; a day of BTC (3.2 GB of order log)
+takes several minutes. Files are read one block at a time, so memory stays
+small apart from the book and what you keep. The Rust crate below replays the
+same xyz:CL file, positions included, in 2.3 s.
 
 ## The formats
 
@@ -298,14 +392,15 @@ library's raw block decoder) can. The full specifications:
 
 The tests check the package against the numbers AlphaQuick's own replay tools
 produce for the free samples: record counts, the final book, the queue at the
-best price and, for the HIP-4 sample, every trade's kind.
+best price, for the HIP-4 sample every trade's kind and, for xyz:CL, every
+position.
 
 ## Also
 
 - [alphaquick-examples](https://github.com/alphaquick/alphaquick-examples):
   ready-to-run scripts (bars and spreads, the book at a moment, the queue
-  position of an order, following an account, maker and taker volume, HIP-4
-  mints and merges, live feed clients).
+  position of an order, following an account, positions and PnL, maker and
+  taker volume, a HIP-4 market's two books and chance, live feed clients).
 - [alphaquick-rust](https://github.com/alphaquick/alphaquick-rust): the same
   readers as a Rust crate.
 - [Documentation](https://docs.alphaquick.io/data/libraries) ·
@@ -317,8 +412,8 @@ best price and, for the HIP-4 sample, every trade's kind.
 ```bash
 python -m venv .venv && .venv/bin/pip install -e ".[pandas,test]"
 .venv/bin/pytest                                   # unit tests; the sample tests run when the samples are cached
-ALPHAQUICK_FETCH_SAMPLES=1 .venv/bin/pytest        # also downloads the small samples (about 20 MB)
-ALPHAQUICK_HLC_V2_DIR=path/to/20261117 .venv/bin/pytest   # also checks real order-log files of that day, if you have them
+ALPHAQUICK_FETCH_SAMPLES=1 .venv/bin/pytest        # also downloads the small samples (about 28 MB)
+ALPHAQUICK_FETCH_SAMPLES=all .venv/bin/pytest      # and the 470 MB xyz:CL order log, for the positions
 ```
 
 MIT licence. The data itself is covered by your AlphaQuick plan's terms.

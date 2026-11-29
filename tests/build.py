@@ -88,3 +88,9 @@ def trade(taker_side: int, price: float, size: float, maker_oid: int, taker_oid:
 def outcome(text: str, time: int = T0) -> bytes:
     body = struct.pack("<H", 1) + text.encode()
     return header(22, 12 + len(body), time) + body
+
+
+def position(user_id: int, size: float, entry_notional: float, margin: int = 255, leverage: int = 0,
+             iso: float = 0.0, setting_ns: int = 1_795_476_016_227_791_599, time: int = T0) -> bytes:
+    return header(23, 52, time) + struct.pack("<IBBHqqqQ", user_id, margin, 0, leverage, round(size * P),
+                                              round(entry_notional * P), round(iso * P), setting_ns)

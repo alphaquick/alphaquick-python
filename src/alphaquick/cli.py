@@ -2,6 +2,7 @@
 
     alphaquick info FILE                 what the file holds
     alphaquick book FILE [--at 12:00]    the book at a moment (UTC), or at the end
+    alphaquick positions FILE [--at 12:00]  perpetual order log: positions at a moment
     alphaquick dump FILE [--limit N]     records as JSON lines, for any other tool
     alphaquick to-parquet FILE [-o DIR]  trades (and quotes or order events) as Parquet
     alphaquick samples [fetch NAME]      the free sample files
@@ -19,7 +20,7 @@ from datetime import date, datetime, time as dtime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
-from . import __version__, detect, l2, names, orderlog, samples
+from . import __version__, detect, l2, names, orderlog, samples, wallets
 from ._container import FormatError, TruncatedFileError
 from ._time import SCALE, datetime_to_ticks, ticks_to_datetime
 
@@ -37,6 +38,12 @@ def _kind_of(path: str) -> str:
     if kind is None:
         raise FormatError("the file holds no records")
     return kind
+
+
+def _no_wallets(kind: str, command: str) -> None:
+    if kind == "wallets":
+        raise ValueError(f"{command} reads data files (.bin.lz4); a wallet file (WALLETS_HLC_<day>.jsonl.lz4) "
+                         "holds accounts, not a book: try alphaquick info or alphaquick dump on it, or alphaquick.wallets")
 
 
 def _file_day(path: str, kind: str) -> Optional[date]:
@@ -78,6 +85,13 @@ def cmd_info(args: argparse.Namespace) -> int:
     kind = _kind_of(path)
     size = os.path.getsize(path)
     print(f"{os.path.basename(path)}  ({_mb(size)})")
+    if kind == "wallets":
+        header = wallets.meta(path)
+        print(f"Wallets at the start of {header.get('date')}: the exchange snapshot of block "
+              f"{header.get('snapshot_height', '?'):,} at {header.get('snapshot_time', '?')}")
+        print(f"{len(header.get('dexes', {})):,} perpetual dexes, {len(header.get('tokens', {})):,} spot tokens")
+        print(f"{wallets.count(path):,} accounts")
+        return 0
     if kind == "l2":
         parsed = names.parse_l2_name(path)
         if parsed:
@@ -123,14 +137,17 @@ def cmd_info(args: argparse.Namespace) -> int:
     kinds: Counter = Counter()
     first_block = None
     truncated = None
+    system = 0
     try:
         for record in replay:
             kind_name = type(record).__name__
             counts[kind_name] += 1
             if kind_name == "Order":
                 statuses[record.status] += 1  # type: ignore[union-attr]
-            elif kind_name == "Trade" and replay.meta is not None and replay.meta.is_outcome:
-                kinds[replay.last_trade_kind.name.lower()] += 1
+            elif kind_name == "Trade":
+                system += record.is_system_print  # type: ignore[union-attr]
+                if replay.meta is not None and replay.meta.is_outcome:
+                    kinds[replay.last_trade_kind.name.lower()] += 1
             elif kind_name == "Block" and first_block is None:
                 first_block = record
     except TruncatedFileError as error:
@@ -153,6 +170,12 @@ def cmd_info(args: argparse.Namespace) -> int:
         print(f"order events: {common}")
     if kinds:
         print("trades: " + ", ".join(f"{name.replace('_', ' ')} {n:,}" for name, n in sorted(kinds.items())))
+    elif system:
+        print(f"trades: {system:,} system prints among them")
+    if replay.tracks_positions:
+        held = sum(1 for p in replay.positions.values() if p.size)
+        print(f"positions: {counts['Position']:,} at 00:00 UTC, {held:,} open at the end; "
+              f"fills whose start position differs from the rebuilt one: {replay.position_mismatches:,}")
     book = replay.book
     print(f"book at the end: best bid {_px(book.best_bid())}, best ask {_px(book.best_ask())}, "
           f"{sum(1 for o in book.orders.values() if o.side == orderlog.BID):,} bid / "
@@ -193,6 +216,7 @@ def _truncated(error) -> int:
 def cmd_book(args: argparse.Namespace) -> int:
     path = args.file
     kind = _kind_of(path)
+    _no_wallets(kind, "alphaquick book")
     until = None
     if args.at:
         moment = parse_moment(args.at, _file_day(path, kind))
@@ -245,6 +269,56 @@ def cmd_book(args: argparse.Namespace) -> int:
 
 
 
+def cmd_positions(args: argparse.Namespace) -> int:
+    path = args.file
+    kind = _kind_of(path)
+    _no_wallets(kind, "alphaquick positions")
+    if kind != "orderlog":
+        raise ValueError("positions are in the order log's perpetual files (PERPS, HIP3), not in L2 files")
+    until = None
+    if args.at:
+        moment = parse_moment(args.at, _file_day(path, kind))
+        until = datetime_to_ticks(moment)
+    replay = orderlog.Replay(path)
+    truncated = None
+    try:
+        replay.run(until)
+    except TruncatedFileError as error:
+        truncated = error
+    if not replay.tracks_positions:
+        raise ValueError("positions are followed in perpetual files only (PERPS, HIP3); in a spot or HIP-4 file "
+                         "a trade's start position is the account's token balance")
+    when = f"{replay.block.datetime:%Y-%m-%d %H:%M:%S.%f} UTC" if replay.block else "the start"
+    mid = replay.book.mid()
+    held = [p for p in replay.positions.values() if p.size]
+    longs = sum(1 for p in held if p.size > 0)
+    print(f"positions at {when} (block {replay.block.number:,}): {len(held):,} open, {longs:,} long and "
+          f"{len(held) - longs:,} short; mid {_px(mid)}" if replay.block else "no blocks")
+    if replay.position_mismatches:
+        print(f"warning: {replay.position_mismatches:,} fills started from a position other than the rebuilt one")
+    if args.account:
+        wanted = args.account.lower()
+        chosen = [p for p in replay.positions.values() if replay.address(p.user_id) == wanted]
+        if not chosen:
+            print(f"{args.account}: no position and no fill up to then")
+            return _truncated(truncated)
+    else:
+        chosen = sorted(held, key=lambda p: (-abs(p.size), p.user_id))[: args.top]
+    print(f"{'side':<6} {'size':>16} {'entry':>14} {'unrealized':>16} {'realized today':>16}  account")
+    for p in chosen:
+        unrealized = None if mid is None else p.unrealized(mid)
+        side = "long" if p.size > 0 else "short" if p.size < 0 else "flat"
+        print(f"{side:<6} {_sz(abs(p.size)):>16} {_px(p.entry_price):>14} {_money(unrealized):>16} "
+              f"{_money(p.realized):>16}  {replay.address(p.user_id)}")
+    if mid is None:
+        print("(no mid price: one side of the book is empty, so no unrealized PnL)")
+    return _truncated(truncated)
+
+
+def _money(value: Optional[int]) -> str:
+    return "-" if value is None else f"{value / SCALE:,.2f}"
+
+
 def _print_ladder(bids, asks) -> None:
     print(f"{'orders':>7} {'bid size':>16} {'bid':>14} | {'ask':<14} {'ask size':<16} {'orders':<7}".rstrip())
     for i in range(max(len(bids), len(asks))):
@@ -270,6 +344,8 @@ def _record_json(record) -> dict:
 def cmd_dump(args: argparse.Namespace) -> int:
     path = args.file
     kind = _kind_of(path)
+    if kind == "wallets":
+        return _dump_lines(wallets.read(path), args.limit)
     reader = l2.read_l2(path) if kind == "l2" or args.l2 else orderlog.read_orderlog(path)
     wanted = {k.lower() for k in args.type} if args.type else None
     shown = 0
@@ -288,11 +364,24 @@ def cmd_dump(args: argparse.Namespace) -> int:
     return 0
 
 
+def _dump_lines(rows, limit: int) -> int:
+    try:
+        for shown, row in enumerate(rows, 1):
+            sys.stdout.write(json.dumps(row) + "\n")
+            if limit and shown >= limit:
+                break
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+    return 0
+
+
 def cmd_to_parquet(args: argparse.Namespace) -> int:
     from . import frames
 
     path = args.file
     kind = _kind_of(path)
+    _no_wallets(kind, "alphaquick to-parquet")
     folder = Path(args.output or ".")
     folder.mkdir(parents=True, exist_ok=True)
     stem = os.path.basename(path).removesuffix(".bin.lz4")
@@ -347,10 +436,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--continuity", metavar="PATH", help="L2: the continuity file (default: the one next to FILE)")
     p.set_defaults(func=cmd_book)
 
+    p = sub.add_parser("positions", help="perpetual order-log files: the positions at a moment, or at the end")
+    p.add_argument("file")
+    p.add_argument("--at", help="a UTC time on the file's day (12:00, 12:00:30.5) or a full date and time")
+    p.add_argument("--top", type=int, default=10, metavar="N", help="the N largest positions (default 10)")
+    p.add_argument("--account", metavar="ADDRESS", help="one account's position instead")
+    p.set_defaults(func=cmd_positions)
+
     p = sub.add_parser("dump", help="records as JSON lines")
     p.add_argument("file")
     p.add_argument("--limit", type=int, default=0, help="stop after N records")
-    p.add_argument("--type", action="append", help="only these record types (repeatable): order, trade, block, user, snaporder, meta, outcome, depthupdate")
+    p.add_argument("--type", action="append", help="only these record types (repeatable): order, trade, block, user, snaporder, position, meta, outcome, depthupdate")
     p.add_argument("--l2", action="store_true", help="order log: read its aggregated L2 view instead")
     p.set_defaults(func=cmd_dump)
 

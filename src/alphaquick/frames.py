@@ -99,7 +99,8 @@ def orderlog_trades(source: Source, *, exact: bool = False) -> "pd.DataFrame":
     ``maker, taker`` (addresses), ``maker_oid, taker_oid`` (None when not set),
     ``maker_position, taker_position`` (before the trade), ``flags``,
     ``system_print`` and, for a HIP-4 outcome file with both books, ``kind``
-    (``mint``, ``merge``, ``first_book``, ``second_book`` or ``unknown``). In
+    (``mint``, ``merge``, ``first_book``, ``second_book``, ``system`` for a
+    system print, or ``unknown``). In
     such a file each position is in the token of the order's own book, while
     ``taker_side`` and ``price`` are in the first side's terms (see
     ``orderlog.as_placed``).
@@ -162,6 +163,43 @@ def orderlog_orders(source: Source, *, exact: bool = False, include_rejects: boo
             ))
     columns = ["time", "block", "status", "side", "tif", "order_type", "flags", "oid", "price", "size", "account"]
     return _frame(rows, columns, ("price", "size"), exact)
+
+
+def positions_frame(replay: orderlog.Replay, mark: Optional[int] = None, *, exact: bool = False,
+                    open_only: bool = True) -> "pd.DataFrame":
+    """Every account's position as a replay stands (perpetual files), largest first.
+
+    Columns: ``account, user_id, size`` (signed: positive long), ``entry_price,
+    unrealized`` (at ``mark``, x10**8, by default the book's mid price; the
+    files hold no mark price), ``realized`` (since 00:00), ``start_size`` (at
+    00:00), ``fills`` (since 00:00), ``margin`` (``cross``, ``isolated`` or
+    ``""`` when none is stored) and ``leverage`` (0 when none is stored). PnL
+    is before fees and funding. ``open_only=False`` keeps accounts that are
+    flat now. Run the replay to the moment first::
+
+        replay = orderlog.Replay(path).run(until=aq.datetime_to_ticks(moment))
+        frames.positions_frame(replay)
+    """
+    if mark is None:
+        mark = replay.book.mid()
+    margins = {orderlog.MARGIN_CROSS: "cross", orderlog.MARGIN_ISOLATED: "isolated"}
+    rows = []
+    for position in sorted(replay.positions.values(), key=lambda p: (-abs(p.size), p.user_id)):
+        if open_only and not position.size:
+            continue
+        unrealized = None if mark is None else position.unrealized(mark)
+        rows.append((replay.address(position.user_id), position.user_id, position.size, position.entry_price,
+                     unrealized, position.realized, position.start_size, position.fills,
+                     margins.get(position.margin, ""), position.leverage))
+    pd = _pandas()
+    columns = ["account", "user_id", "size", "entry_price", "unrealized", "realized", "start_size", "fills",
+               "margin", "leverage"]
+    frame = pd.DataFrame(rows, columns=columns)
+    for column in ("size", "entry_price", "unrealized", "realized", "start_size"):
+        values = frame[column].tolist()
+        frame[column] = pd.array(values, dtype="Int64") if exact else pd.Series(
+            [None if v is None else v / SCALE for v in values], dtype="float64")
+    return frame
 
 
 def book_frame(book: orderlog.OrderBook, accounts: Optional[dict[int, str]] = None, *, exact: bool = False) -> "pd.DataFrame":
