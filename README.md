@@ -17,11 +17,24 @@ pandas DataFrames or Parquet. It also has a command-line tool for looking into
 a file without writing code.
 
 ```bash
-pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python"
+python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.0"
+alphaquick --version
 ```
 
-Python 3.10 or later. The only required dependency is `lz4`; `[pandas]` adds
-pandas and pyarrow for DataFrames and Parquet.
+Python 3.10 or later, and `git` (pip fetches the package from GitHub; it is
+not on PyPI). The only required dependency is `lz4`; `[pandas]` adds pandas
+and pyarrow for DataFrames and Parquet. Install into a virtual environment:
+the Python of Homebrew and of recent Linux distributions refuses
+`pip install` outside one (`externally-managed-environment`).
+
+To update, install a newer release's tag, `@v<version>` (the
+[tags](https://github.com/alphaquick/alphaquick-python/tags) list them and the
+[changelog](CHANGELOG.md) says what changed); `alphaquick --version` or
+`alphaquick.__version__` says which one you have.
+Without a tag pip installs the latest commit, but does not replace an
+installed copy of the same version number: add `--force-reinstall --no-deps`
+to pick up later commits.
 
 ## Try it without an account
 
@@ -52,14 +65,20 @@ on alphaquick.io):
 | `orderlog-hip4` | `hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4`: a HIP-4 market, both books | 1 MB |
 | `orderlog-xyz-cl` | `hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4`: xyz:CL (HIP-3), with the 00:00 positions | 470 MB |
 | `orderlog-btc` | `hyperliquid-orderlog/PERPS/BTC_HLC_20261124.bin.lz4`: BTC perpetual, with the 00:00 positions | 3.2 GB |
-| `l2-btc-hyperliquid` (and `-continuity`) | `l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4` and its continuity file | 11 MB |
+| `l2-btc-hyperliquid` | `l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4` | 11 MB |
 | `l2-btc-hyperliquid-bbo` | `l2-depth-trades/BTC_HYPERLIQUID_BBO_20261127.bin.lz4`: best bid and offer | 16 MB |
 | `l2-btc-okx` | `l2-depth-trades/BTC-USDT-SWAP_OKX_20261127.bin.lz4` | 84 MB |
 | `l2-solusdt-binance` | `l2-depth-trades/SOLUSDT_BINANCE_USDM_20261127.bin.lz4` | 216 MB |
 | `l2-solusdt-binance-bbo` | `l2-depth-trades/SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4`: best bid and offer | 129 MB |
 
-Sizes in MB of 10⁶ bytes. Every sample but BTC has its SHA-256 pinned in
+Sizes in MB of 10⁶ bytes (`alphaquick samples` and `alphaquick info` count
+MB of 1024 × 1024 bytes, as alphaquick.io does: 13.8 MB for PURR/USDC). Each
+L2 sample comes with its [continuity file](https://docs.alphaquick.io/data/l2-depth-trades#continuity-file),
+which `fetch` puts next to it (it is also a sample of its own,
+`<name>-continuity`). Every sample but BTC has its SHA-256 pinned in
 `alphaquick.samples`, and downloads are limited to 30 an hour per address.
+The first run of anything on `orderlog-xyz-cl` downloads 470 MB; there is no
+smaller perpetual sample with positions.
 
 They are also on [alphaquick.io/data](https://alphaquick.io/data) under
 **Free samples**. The
@@ -235,7 +254,9 @@ replay rolls each position through the fills with the exchange's entry rule
 the moment the replay stands:
 
 ```python
-replay = aq.Replay("xyz_CL_HLC_20261124.bin.lz4").run(until=noon)
+from alphaquick import frames
+
+replay = aq.Replay("xyz_CL_HLC_20261124.bin.lz4").run(until=noon)   # noon: as above
 mid = replay.book.mid()                    # the files hold no mark price
 held = sorted((p for p in replay.positions.values() if p.size), key=lambda p: -abs(p.size))
 for p in held[:3]:
@@ -243,6 +264,9 @@ for p in held[:3]:
           p.unrealized(mid) / aq.SCALE, p.realized / aq.SCALE)
 assert replay.position_mismatches == 0     # every fill's start position agrees with the rolled one
 frames.positions_frame(replay)             # the same as a DataFrame, largest first
+
+user_id = replay.user_id("0x46921f6961bdb411b756c9712f6bdb58fbd9164f")   # account ids are local to a file
+p = replay.position(user_id)               # its position now: p.size, p.entry_price, p.realized, p.unrealized(mid)
 ```
 
 Each `ol.AccountPosition` has `size`, `entry_price`, `entry_notional`,
@@ -348,6 +372,7 @@ from alphaquick import frames
 trades = frames.orderlog_trades(path)     # time, block, price, size, taker_side, maker, taker, oids, positions, system_print
 orders = frames.orderlog_orders(path, include_rejects=False)
 quotes = frames.l2_quotes(l2_path)        # best bid and ask after each consistent update
+l2_trades = frames.l2_trades(l2_path)     # time, price, volume, side (the aggressor), trade_id
 book = frames.book_frame(replay.book, replay.accounts)   # every resting order with its place in the queue
 held = frames.positions_frame(replay)    # perpetual files: every open position, entry, realized and unrealized PnL
 trades.to_parquet("trades.parquet")

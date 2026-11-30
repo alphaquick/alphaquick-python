@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- `Replay.user_id(address)`: the account id of an address in a file (ids are
+  local to a file), for `Replay.position`, `OrderBook.orders_of` and the
+  records' `user_id`.
+- `frames.orderlog_trades` and `frames.orderlog_orders` no longer rebuild the
+  book (only an outcome file's trades do, for their kind): the same rows in
+  about half the time (xyz:CL of 24 November 2026: 14 s instead of 27 s).
+- Every L2 sample now has its continuity file in `samples.SAMPLES`
+  (`<name>-continuity`), and `samples.fetch` (and `alphaquick samples fetch`)
+  of an L2 sample downloads it next to the data file (`sidecar=False` leaves
+  it), so the gaps of the OKX and Binance samples are known. Downloaded
+  samples are readable by all (0644), not only by their owner.
+- `alphaquick info` and `alphaquick book` on an L2 file say when there is no
+  continuity file next to it (the gaps in the feed are then not known);
+  `book --queue` on an L2 file says that it has price levels only.
+  `alphaquick dump --type` refuses a record type the file does not have
+  (`trades` for `trade`, `depthupdate` without `--l2`) instead of printing
+  nothing. `alphaquick samples` leaves the continuity files out of its list
+  and says which unit its sizes are in.
+
 ## 0.3.0 (2026-11-29)
 
 For the order-log files published from 29 November 2026 (positions at 00:00
