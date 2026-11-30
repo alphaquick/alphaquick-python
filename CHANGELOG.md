@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-11-30)
 
 - `Replay.user_id(address)`: the account id of an address in a file (ids are
   local to a file), for `Replay.position`, `OrderBook.orders_of` and the
