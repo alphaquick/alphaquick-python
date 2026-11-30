@@ -8,6 +8,7 @@ the scaled integers (x10**8) for exact sums.
 
 from __future__ import annotations
 
+import itertools
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from . import l2, orderlog
@@ -38,6 +39,49 @@ def _frame(rows: list, columns: list[str], scaled: Iterable[str], exact: bool, t
 
 
 _SIDES = {l2.SIDE_BUY: "buy", l2.SIDE_SELL: "sell", l2.SIDE_UNKNOWN: ""}
+
+
+class _Directory:
+    """What the frames of records need from a replay when no book is kept: the accounts, the block, META."""
+
+    def __init__(self) -> None:
+        self.accounts: dict[int, str] = {}
+        self.block: Optional[orderlog.Block] = None
+        self.meta: Optional[orderlog.Meta] = None
+
+    def address(self, user_id: int) -> str:
+        return self.accounts.get(user_id, "?")
+
+
+def _walk(source: Source, *, trade_kinds: bool):
+    """Yield ``(record, state)`` for every record of an order-log file.
+
+    ``state`` has ``accounts``, ``address()``, ``block`` and ``meta``. The order
+    book is rebuilt only when ``trade_kinds`` is set and the file is a HIP-4
+    outcome market, whose trades' kinds come from the book: then ``state`` is
+    the :class:`orderlog.Replay`, with ``last_trade_kind``. Elsewhere reading
+    without a book gives the same rows in about half the time.
+    """
+    reader = orderlog.read_orderlog(source)
+    first = next(reader, None)
+    if first is None:
+        return
+    if trade_kinds and type(first) is orderlog.Meta and first.is_outcome:
+        replay = orderlog.Replay(source)
+        replay._reader, replay._pending = reader, first  # go on with the reader already open
+        for record in replay:
+            yield record, replay
+        return
+    state = _Directory()
+    for record in itertools.chain((first,), reader):
+        kind = type(record)
+        if kind is orderlog.User:
+            state.accounts[record.user_id] = record.address  # type: ignore[union-attr]
+        elif kind is orderlog.Block:
+            state.block = record  # type: ignore[assignment]
+        elif kind is orderlog.Meta:
+            state.meta = record  # type: ignore[assignment]
+        yield record, state
 
 
 def l2_trades(source: Source, *, exact: bool = False) -> "pd.DataFrame":
@@ -111,9 +155,9 @@ def orderlog_trades(source: Source, *, exact: bool = False) -> "pd.DataFrame":
     count them: leave them out of volume and price statistics when comparing
     with candles, e.g. ``trades[~trades.system_print]``.
     """
-    replay = orderlog.Replay(source)
     rows = []
-    for record in replay:
+    replay = None
+    for record, replay in _walk(source, trade_kinds=True):
         if type(record) is orderlog.Trade:
             rows.append((
                 record.time, replay.block.number if replay.block else None, record.price, record.size,
@@ -132,7 +176,7 @@ def orderlog_trades(source: Source, *, exact: bool = False) -> "pd.DataFrame":
     frame["maker_oid"] = frame["maker_oid"].astype("Int64")
     frame["taker_oid"] = frame["taker_oid"].astype("Int64")
     frame["system_print"] = frame["system_print"].astype(bool)
-    if replay.meta is None or not replay.meta.is_outcome:
+    if replay is None or replay.meta is None or not replay.meta.is_outcome:
         frame = frame.drop(columns=["kind"])
     return frame
 
@@ -146,12 +190,11 @@ def orderlog_orders(source: Source, *, exact: bool = False, include_rejects: boo
     make up a large share of a busy file; ``include_rejects=False`` leaves
     them out.
     """
-    replay = orderlog.Replay(source)
     rows = []
     rejects = orderlog.REJECT_STATUSES
     tif_names = {t.value: t.name for t in orderlog.Tif}
     type_names = {t.value: t.name for t in orderlog.OrderType}
-    for record in replay:
+    for record, replay in _walk(source, trade_kinds=False):
         if type(record) is orderlog.Order:
             if not include_rejects and record.status in rejects:
                 continue

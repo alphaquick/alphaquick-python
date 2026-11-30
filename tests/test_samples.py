@@ -167,3 +167,49 @@ def test_l2_whole_day_with_its_gaps():
 
 EXPECTED_PLACES = {"front": 1_728, "behind": 10}  # behind: orders placed in the same block
 EXPECTED_L2 = (410_373, 405_040)
+
+
+def test_every_l2_sample_has_its_continuity_file():
+    for name, entry in samples.SAMPLES.items():
+        if entry.filename.endswith(".bin.lz4") and entry.path.startswith("/api/data/samples/l2-depth-trades/"):
+            companion = samples.SAMPLES[name + samples.CONTINUITY]
+            assert companion.filename == l2.continuity_path(entry.filename)
+            assert companion.relative_path == l2.continuity_path(entry.relative_path)
+
+
+def test_fetch_brings_the_continuity_file_and_leaves_it_readable(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import stat
+
+    data, lines = b"\x00" * 10, b'{"kind":"seed"}\n'
+    fake = {
+        "l2-x": samples.Sample("l2-x", "/api/data/samples/l2-depth-trades/X_OKX_20261127.bin.lz4", "X_OKX_20261127.bin.lz4",
+                               len(data), hashlib.sha256(data).hexdigest(), "test"),
+        "l2-x-continuity": samples.Sample("l2-x-continuity", "/api/data/samples/l2-depth-trades/X_OKX_20261127.continuity.jsonl",
+                                          "X_OKX_20261127.continuity.jsonl", len(lines), hashlib.sha256(lines).hexdigest(), "test"),
+    }
+    served = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.close()
+
+    def urlopen(request, timeout):
+        served.append(request.full_url)
+        return Response(lines if request.full_url.endswith(".jsonl") else data)
+
+    monkeypatch.setattr(samples, "SAMPLES", fake)
+    monkeypatch.setattr(samples.urllib.request, "urlopen", urlopen)
+    path = samples.fetch("l2-x", tmp_path)
+    assert path == tmp_path / "l2-depth-trades" / "X_OKX_20261127.bin.lz4"
+    assert (tmp_path / "l2-depth-trades" / "X_OKX_20261127.continuity.jsonl").read_bytes() == lines
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert len(served) == 2
+    samples.fetch("l2-x", tmp_path)  # both cached: nothing is downloaded again
+    assert len(served) == 2
+    samples.fetch("l2-x", tmp_path / "other", sidecar=False)
+    assert not (tmp_path / "other" / "l2-depth-trades" / "X_OKX_20261127.continuity.jsonl").exists()

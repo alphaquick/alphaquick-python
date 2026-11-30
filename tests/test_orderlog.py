@@ -448,3 +448,14 @@ def test_position_fill_is_the_exchange_rule():
     assert ol.position_fill(3 * P, 303_000_000, -P, 200 * P) == (2 * P, 202_000_000, P)
     assert ol.position_fill(2 * P, 202_000_000, -5 * P, 50 * P) == (-3 * P, 150_000_000, 2 * P)
     assert ol.position_fill(-3 * P, 150_000_000, 3 * P, 1) == (0, 0, 3 * P)
+
+
+def test_user_id_looks_an_address_up():
+    replay = ol.Replay(capture())
+    assert replay.user_id("0x" + "aa" * 20) is None  # not seen yet
+    replay.run()
+    user_id = next(iter(replay.accounts))
+    address = replay.address(user_id)
+    assert replay.user_id(address) == user_id
+    assert replay.user_id(" " + address.upper().replace("0X", "0x") + " ") == user_id
+    assert replay.user_id("0x" + "12" * 20) is None

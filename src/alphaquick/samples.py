@@ -77,17 +77,36 @@ SAMPLES: dict[str, Sample] = {s.name: s for s in (
     Sample("l2-btc-hyperliquid-bbo", f"{_L2}/BTC_HYPERLIQUID_BBO_20261127.bin.lz4", "BTC_HYPERLIQUID_BBO_20261127.bin.lz4",
            16_097_262, "b6f14ece3b31e1d495ce09f3ecb51daeaa3ad35591da7ec81fef4b485b26203c",
            "L2: Hyperliquid BTC best bid and offer (bbo), 27 November 2026, whole day"),
+    Sample("l2-btc-hyperliquid-bbo-continuity", f"{_L2}/BTC_HYPERLIQUID_BBO_20261127.continuity.jsonl",
+           "BTC_HYPERLIQUID_BBO_20261127.continuity.jsonl", 4_398,
+           "cd7e64e33c6a4966902358b367ebfc36dfbbfe7043d594869fc968988f0d8d70",
+           "L2: the continuity file of l2-btc-hyperliquid-bbo"),
     Sample("l2-btc-okx", f"{_L2}/BTC-USDT-SWAP_OKX_20261127.bin.lz4", "BTC-USDT-SWAP_OKX_20261127.bin.lz4",
            84_180_420, "38c458494b330d3192be02b8b7e7fd86be960575f2b1cea151ea9efd97c35b06",
            "L2: OKX BTC-USDT-SWAP, depth and trades, 27 November 2026, whole day"),
+    Sample("l2-btc-okx-continuity", f"{_L2}/BTC-USDT-SWAP_OKX_20261127.continuity.jsonl",
+           "BTC-USDT-SWAP_OKX_20261127.continuity.jsonl", 632,
+           "c39b5e4ec63478bd8c822b331e162fc66f7e8e4dded2bb27cd2a9ef886e58d21",
+           "L2: the continuity file of l2-btc-okx"),
     Sample("l2-solusdt-binance", f"{_L2}/SOLUSDT_BINANCE_USDM_20261127.bin.lz4", "SOLUSDT_BINANCE_USDM_20261127.bin.lz4",
            216_196_062, "e4e1ff5643373400a9756fe7831cd936ab43502b2c351eb91d96d3fe8e368e91",
            "L2: Binance USD-M SOLUSDT, depth and trades, 27 November 2026, whole day"),
+    Sample("l2-solusdt-binance-continuity", f"{_L2}/SOLUSDT_BINANCE_USDM_20261127.continuity.jsonl",
+           "SOLUSDT_BINANCE_USDM_20261127.continuity.jsonl", 250,
+           "80fe1a7e53199aa357699633dcd4df053f1441a4cd3738cfcc9e799f34d87b17",
+           "L2: the continuity file of l2-solusdt-binance"),
     Sample("l2-solusdt-binance-bbo", f"{_L2}/SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4",
            "SOLUSDT_BINANCE_BBO_USDM_20261127.bin.lz4", 128_623_866,
            "b0c7e93239063ef30b7f68ccb27ee8cbdc64b3a19fc98ba3d67365f722b15c6b",
            "L2: Binance USD-M SOLUSDT best bid and offer (bookTicker), 27 November 2026, whole day"),
+    Sample("l2-solusdt-binance-bbo-continuity", f"{_L2}/SOLUSDT_BINANCE_BBO_USDM_20261127.continuity.jsonl",
+           "SOLUSDT_BINANCE_BBO_USDM_20261127.continuity.jsonl", 255,
+           "848a24404c27a9744cc45321fec927605272d69cf15253ffb4d14f3432cde028",
+           "L2: the continuity file of l2-solusdt-binance-bbo"),
 )}
+
+#: The suffix of the name of an L2 sample's continuity file: ``l2-btc-okx`` -> ``l2-btc-okx-continuity``.
+CONTINUITY = "-continuity"
 
 
 class SampleError(RuntimeError):
@@ -113,13 +132,26 @@ def _valid(path: Path, sample: Sample) -> bool:
     return sample.sha256 is None or _digest(path) == sample.sha256
 
 
-def fetch(name: str, directory: Optional[os.PathLike] = None, *, quiet: bool = True) -> Path:
-    """Download a sample once and return its path. ``name`` is a key of :data:`SAMPLES`."""
+def fetch(name: str, directory: Optional[os.PathLike] = None, *, quiet: bool = True, sidecar: bool = True) -> Path:
+    """Download a sample once and return its path. ``name`` is a key of :data:`SAMPLES`.
+
+    An L2 sample comes with its continuity file (``<name>-continuity``), which
+    is fetched next to it, so that ``continuity="auto"``, :func:`alphaquick.frames.l2_quotes`
+    and the command line know the gaps in the feed; ``sidecar=False`` leaves it.
+    """
     try:
         sample = SAMPLES[name]
     except KeyError:
         raise SampleError(f"no sample named {name!r}; one of: {', '.join(SAMPLES)}") from None
     folder = Path(directory) if directory is not None else cache_dir() / "samples"
+    target = _fetch_one(sample, folder, quiet)
+    companion = SAMPLES.get(name + CONTINUITY)
+    if sidecar and companion is not None:
+        _fetch_one(companion, folder, quiet)
+    return target
+
+
+def _fetch_one(sample: Sample, folder: Path, quiet: bool) -> Path:
     target = folder / sample.relative_path
     folder = target.parent
     if _valid(target, sample):
@@ -137,6 +169,7 @@ def fetch(name: str, directory: Optional[os.PathLike] = None, *, quiet: bool = T
             raise SampleError(
                 f"{sample.filename} did not arrive as expected (size or SHA-256 differ). The sample may have "
                 "been replaced on alphaquick.io: update alphaquick, or download it by hand from " + sample.url)
+        tmp.chmod(0o644)  # mkstemp makes it private to its owner; a downloaded sample is not secret
         os.replace(tmp, target)
     except OSError as error:
         raise SampleError(f"could not download {sample.url}: {error}") from error

@@ -996,6 +996,7 @@ class Replay:
         self.meta: Optional[Meta] = None
         self.outcome: Optional[OutcomeInfo] = None
         self.accounts: dict[int, str] = {}
+        self._ids: dict[str, int] = {}  # address -> account id, for user_id()
         self.block: Optional[Block] = None
         self.last_trade_kind: TradeKind = TradeKind.NONE
         #: perpetual files: user id -> position, for every account with a
@@ -1079,6 +1080,7 @@ class Replay:
             self.book.apply(record)
         elif kind is User:
             self.accounts[record.user_id] = record.address  # type: ignore[union-attr]
+            self._ids[record.address] = record.user_id  # type: ignore[union-attr]
         elif kind is Meta:
             self.meta = record  # type: ignore[assignment]
             self._outcome_file = record.is_outcome  # type: ignore[union-attr]
@@ -1127,6 +1129,12 @@ class Replay:
     def address(self, user_id: int) -> str:
         """The address of an account id, or ``"?"`` when it has not been seen."""
         return self.accounts.get(user_id, "?")
+
+    def user_id(self, address: str) -> Optional[int]:
+        """The account id of an address (``0x…``, any case) in this file, or None when it has not
+        been seen up to where the replay stands. Account ids are local to a file: look one up
+        in each file, for :meth:`position`, :meth:`OrderBook.orders_of` or a record's ``user_id``."""
+        return self._ids.get(address.strip().lower())
 
     @property
     def datetime(self):

@@ -125,6 +125,8 @@ def cmd_info(args: argparse.Namespace) -> int:
         if continuity is not None:
             told = ", ".join(f"{reason} {n:,}" for reason, n in gaps.most_common())
             print(f"gaps in the feed (continuity file): {sum(gaps.values()):,}" + (f" ({told})" if told else ""))
+        else:
+            _no_continuity(path)
         bid, ask = book.best_bid(), book.best_ask()
         print(f"book at the end: best bid {_px(bid and bid[0])}, best ask {_px(ask and ask[0])}, "
               f"{len(book.bids):,} bid / {len(book.asks):,} ask levels")
@@ -196,6 +198,12 @@ def _continuity(path: str, given: Optional[str]):
     return sibling if sibling and os.path.isfile(sibling) else None
 
 
+def _no_continuity(path: str) -> None:
+    sibling = os.path.basename(l2.continuity_path(path)) if path.endswith(".bin.lz4") else "<name>.continuity.jsonl"
+    print(f"no continuity file ({sibling}) next to the file: gaps in the feed are not known. "
+          "Download it with the data file, or pass --continuity PATH.")
+
+
 def _gap_warning(book: l2.L2Book, moment: str) -> None:
     if book.known:
         return
@@ -227,8 +235,11 @@ def cmd_book(args: argparse.Namespace) -> int:
     if kind == "l2":
         book = l2.L2Book()
         truncated = None
+        continuity = _continuity(path, args.continuity)
+        if args.queue:
+            print("(--queue lists the orders of an order-log file; an L2 file has price levels only)")
         try:
-            l2.replay_into(book, l2.read_l2(path, continuity=_continuity(path, args.continuity)), until)
+            l2.replay_into(book, l2.read_l2(path, continuity=continuity), until)
         except TruncatedFileError as error:
             truncated = error
         if truncated is not None and book.time is not None:
@@ -237,6 +248,8 @@ def cmd_book(args: argparse.Namespace) -> int:
         _print_ladder([(p, s, None) for p, s in bids], [(p, s, None) for p, s in asks])
         if not book.consistent:
             print("(the book is in the middle of a transaction at this moment)")
+        if continuity is None:
+            _no_continuity(path)
         _gap_warning(book, "the moment asked" if until is not None else "the end of the file")
         return _truncated(truncated)
     replay = orderlog.Replay(path)
@@ -334,6 +347,10 @@ def _print_ladder(bids, asks) -> None:
         print(f"{left} | {right}".rstrip())
 
 
+_L2_TYPES = frozenset({"depthupdate", "trade"})
+_ORDERLOG_TYPES = frozenset({"meta", "outcome", "block", "user", "snaporder", "position", "order", "trade"})
+
+
 def _record_json(record) -> dict:
     out = {"type": type(record).__name__.lower()}
     out.update(record._asdict())
@@ -346,8 +363,14 @@ def cmd_dump(args: argparse.Namespace) -> int:
     kind = _kind_of(path)
     if kind == "wallets":
         return _dump_lines(wallets.read(path), args.limit)
-    reader = l2.read_l2(path) if kind == "l2" or args.l2 else orderlog.read_orderlog(path)
+    as_l2 = kind == "l2" or args.l2
     wanted = {k.lower() for k in args.type} if args.type else None
+    known = _L2_TYPES if as_l2 else _ORDERLOG_TYPES
+    if wanted and not wanted <= known:
+        unknown = ", ".join(sorted(wanted - known))
+        hint = " (add --l2 for the aggregated L2 view of an order-log file)" if "depthupdate" in wanted else ""
+        raise ValueError(f"--type {unknown}: this file has no such records{hint}; its types: {', '.join(sorted(known))}")
+    reader = l2.read_l2(path) if as_l2 else orderlog.read_orderlog(path)
     shown = 0
     out = sys.stdout
     try:
@@ -411,10 +434,12 @@ def cmd_samples(args: argparse.Namespace) -> int:
             return 2
         print(samples.fetch(args.name, args.dir, quiet=False))
         return 0
-    width = max(len(name) for name in samples.SAMPLES)
-    for sample in samples.SAMPLES.values():
+    shown = [s for s in samples.SAMPLES.values() if not s.name.endswith(samples.CONTINUITY)]
+    width = max(len(s.name) for s in shown)
+    for sample in shown:
         print(f"{sample.name:<{width}}  {sample.size / 1024 ** 2:>8.1f} MB  {sample.description}")
-    print(f"\nalphaquick samples fetch NAME   downloads one into {samples.cache_dir() / 'samples'}")
+    print(f"\nalphaquick samples fetch NAME   downloads one into {samples.cache_dir() / 'samples'}"
+          "\n(sizes in MB of 1024 x 1024 bytes; an L2 sample comes with its small .continuity.jsonl file)")
     return 0
 
 

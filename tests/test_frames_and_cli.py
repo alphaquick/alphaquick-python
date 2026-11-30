@@ -218,3 +218,43 @@ def test_outcome_book_frame_and_cli_queues(tmp_path, capsys):
     assert "(No's book)" not in out.split("queue at the best ask")[1]  # no empty queue listed
     assert cli.main(["info", str(path)]) == 0
     assert "Order log: Fed decision — No change (outcome)" in capsys.readouterr().out
+
+
+def test_record_frames_read_without_a_book_and_match_a_replay(orderlog_file, outcome_file):
+    # orderlog_trades and orderlog_orders keep no book (but for an outcome file's trade
+    # kinds); their rows must be what a full Replay gives.
+    for path in (orderlog_file, outcome_file):
+        replay = aq.Replay(path)
+        expected = [(replay.block.number, replay.address(r.maker_user_id), replay.address(r.taker_user_id))
+                    for r in replay if type(r) is ol.Trade]
+        trades = frames.orderlog_trades(path)
+        assert list(zip(trades["block"], trades["maker"], trades["taker"])) == expected
+        replay = aq.Replay(path)
+        expected = [(replay.block.number, replay.address(r.user_id), r.oid) for r in replay if type(r) is ol.Order]
+        orders = frames.orderlog_orders(path)
+        assert list(zip(orders["block"], orders["account"], orders["oid"])) == expected
+
+
+def test_cli_says_when_an_l2_file_has_no_continuity_file(l2_file, capsys):
+    assert cli.main(["info", str(l2_file)]) == 0
+    assert "no continuity file (BTC_HYPERLIQUID_20261023.continuity.jsonl) next to the file" in capsys.readouterr().out
+    assert cli.main(["book", str(l2_file), "--queue", "3"]) == 0
+    out = capsys.readouterr().out
+    assert "an L2 file has price levels only" in out and "gaps in the feed are not known" in out
+    (l2_file.parent / "BTC_HYPERLIQUID_20261023.continuity.jsonl").write_text(
+        '{"kind":"seed","reason":"day_roll","ordinal":1,"received_at_ms":1}\n')
+    assert cli.main(["info", str(l2_file)]) == 0
+    out = capsys.readouterr().out
+    assert "gaps in the feed (continuity file): 0" in out and "no continuity file" not in out
+
+
+def test_cli_dump_refuses_a_type_the_file_does_not_have(l2_file, orderlog_file, capsys):
+    assert cli.main(["dump", str(orderlog_file), "--type", "trades"]) == 1
+    err = capsys.readouterr().err
+    assert "--type trades" in err and "snaporder" in err
+    assert cli.main(["dump", str(orderlog_file), "--type", "depthupdate"]) == 1
+    assert "--l2" in capsys.readouterr().err
+    assert cli.main(["dump", str(orderlog_file), "--l2", "--type", "DepthUpdate", "--limit", "1"]) == 0
+    assert json.loads(capsys.readouterr().out)["type"] == "depthupdate"
+    assert cli.main(["dump", str(l2_file), "--type", "order"]) == 1
+    capsys.readouterr()
