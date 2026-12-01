@@ -435,14 +435,25 @@ def read_orderlog(source: Source) -> Iterator[OrderLogRecord]:
     The aggregated L2 view some files also carry (record kinds 0 and 1, read
     with :func:`alphaquick.l2.read_l2`) and kinds this version does not know
     are skipped.
+
+    An order-log file starts with its META record. A file whose first record
+    is a depth update or a trade (kind 0 or 1) is an L2 depth & trades file:
+    it raises :class:`alphaquick.FormatError`, it is not read as an order log
+    without orders.
     """
     meta, block, order, trade = _META.unpack_from, _BLOCK.unpack_from, _ORDER.unpack_from, _TRADE.unpack_from
     snap, user, outcome_head = _SNAPORDER.unpack_from, _USER.unpack_from, _OUTCOME_HEAD.unpack_from
     position = _POSITION.unpack_from
     make_block, make_order, make_trade, make_snap = Block._make, Order._make, Trade._make, SnapOrder._make
     head = _HEAD.unpack_from
+    started = False
     for buf in iter_blocks(source):
         pos, end = 0, len(buf)
+        if not started and end >= 12:
+            started = True
+            if head(buf, 0)[0] in (0, 1):  # an L2 file's first record
+                raise FormatError("the file starts with an L2 depth update or trade, not a META record: it is an "
+                                  "L2 depth & trades file, read it with alphaquick.read_l2")
         while pos < end:
             if pos + 12 > end:
                 raise FormatError(f"a record header is cut off at the end of a block ({end - pos} bytes left)")
@@ -1012,6 +1023,7 @@ class Replay:
         self._reader: Optional[Iterator[OrderLogRecord]] = None
         self._pending: Optional[OrderLogRecord] = None
         self._exhausted = False  # the reader has no record left
+        self._failed: Optional[FormatError] = None  # reading stopped at this error
         # Orders removed in the current block, with their flags: a block's
         # removals are meant to follow its trades, and a file that writes one
         # first must not lose the maker's book (Order-Log Replay regroups too).
@@ -1055,7 +1067,15 @@ class Replay:
             if self._pending is not None:
                 record, self._pending = self._pending, None
             else:
-                record = next(self._reader, None)
+                if self._failed is not None:
+                    # The reader stopped at an error (a truncated or damaged
+                    # file). Reading on must say so again: the file did not end.
+                    raise self._failed
+                try:
+                    record = next(self._reader, None)
+                except FormatError as error:
+                    self._failed = error
+                    raise
                 if record is None:
                     self._exhausted = True
                     return
@@ -1068,6 +1088,9 @@ class Replay:
         After ``run(until=…)`` it means the file has no block later than
         ``until``: the book is the file's last, as of :attr:`block`, which can
         be well before the moment asked (a file cut short, such as a preview).
+        It stays False when reading stopped at an error (a truncated or
+        damaged file raises :class:`alphaquick.FormatError`, and raises it
+        again if the replay is run on).
         """
         return self._exhausted and self._pending is None
 

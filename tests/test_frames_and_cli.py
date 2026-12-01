@@ -226,6 +226,21 @@ def test_a_moment_after_the_file_ends(l2_file, orderlog_file, capsys):
         assert "before the moment asked" not in capsys.readouterr().out
 
 
+def test_a_moment_before_the_file_starts(l2_file, orderlog_file, capsys):
+    # L2: no book update yet at the moment asked; the empty ladder comes with the reason.
+    assert cli.main(["book", str(l2_file), "--at", "2026-10-22T12:00"]) == 0
+    out = capsys.readouterr().out
+    assert "the file's first book update is at 2026-10-23 00:00:00.000000 UTC, after the moment asked" in out
+    # Order log: the first block is always read, and the label says the book is the file's first, not the moment's.
+    assert cli.main(["book", str(orderlog_file), "--at", "2026-10-22T12:00"]) == 0
+    out = capsys.readouterr().out
+    assert "the file starts from block 500" in out and "after the moment asked" in out
+    for path in (l2_file, orderlog_file):  # a moment the file covers: no such note
+        assert cli.main(["book", str(path), "--at", "00:00:00.15"]) == 0
+        out = capsys.readouterr().out
+        assert "after the moment asked" not in out
+
+
 def test_cli_warns_inside_a_gap(gapped_file, capsys):
     moment = aq.ticks_to_datetime(TR2).strftime("%H:%M:%S.%f")
     assert cli.main(["book", str(gapped_file), "--at", moment]) == 0

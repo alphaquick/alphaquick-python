@@ -125,7 +125,10 @@ def load(source: Source) -> tuple[dict, dict[str, dict]]:
         if index == 0 and wallet.get("type") == "meta":
             header = wallet
         else:
-            wallets[wallet["a"]] = wallet
+            address = wallet.get("a")
+            if not isinstance(address, str):
+                raise FormatError(f"line {index + 1} of the wallet file has no address (\"a\")")
+            wallets[address] = wallet
     return header, wallets
 
 

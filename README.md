@@ -18,7 +18,7 @@ a file without writing code.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.3"
+pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.4"
 alphaquick --version
 ```
 
@@ -393,8 +393,18 @@ at 00:00 UTC, so a moment before the day gives the day-start book. When the
 file has no block after the moment, `replay.at_end` is True and the book is as
 of `replay.block`, which can be well before the moment. A truncated
 file (an interrupted download) raises `alphaquick.TruncatedFileError` after
-yielding everything before the cut; `alphaquick info` and `book` report what
-it holds, with a warning.
+yielding everything before the cut, and raises it again if the replay is read
+on, so a cut file never passes for a finished one; `alphaquick info` and
+`book` report what it holds, with a warning.
+
+A file that is not what it is taken for is refused with a reason
+(`alphaquick.FormatError`), not read as an empty day: an L2 file given to
+`Replay` or `read_orderlog`, a frame or block larger than any writer makes
+(64 MiB; the size is checked before memory is taken for it), and on the
+command line a file with no records or a `.continuity.jsonl` file given as
+data. The files carry no checksum of their own: the
+[Data API](https://docs.alphaquick.io/data/api) gives each file's size, and
+`samples.fetch` checks a sample's SHA-256.
 
 ## Speed
 

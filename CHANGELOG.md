@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.3.4 (2026-12-01)
+
+Files that are not what they are taken for are refused with a reason instead
+of being read as an empty or a finished file.
+
+- **Sizes are checked before memory is taken for them.** A frame or a block
+  larger than 64 MiB (the writers make blocks of 64 KiB or 256 KiB) is a
+  `FormatError`. Before, a length of up to 1 GiB was accepted: nine damaged
+  bytes made the reader reserve a gigabyte, and a crafted 4 MB file expand
+  to one.
+- **An L2 file is not an order log without orders.** `read_orderlog`,
+  `Replay` and the order-log frames raise `FormatError` on a file whose first
+  record is a depth update or a trade (as the Rust crate does). Before they
+  returned no record, so `alphaquick info` printed a day of zeros and
+  `to-parquet` wrote an empty table.
+- **A replay that stopped at an error keeps saying so.** After a
+  `TruncatedFileError` (or any `FormatError`), `Replay.run` and iterating
+  raise it again and `Replay.at_end` stays False. Before, reading on returned
+  quietly with `at_end` True, as if the cut file had ended.
+- Command line: a file with no records (0 bytes, or the 4-byte header alone)
+  and a file cut before its first record are errors under every name (before,
+  a file with a data file's name printed zeros and exit code 0); an
+  order-log name on a file without a META record is an error; a
+  `.continuity.jsonl` file given as data is named as what it is (before:
+  "the file is cut short ... download the file again"); a record with a time
+  out of range (a damaged file) is reported as damage instead of a traceback.
+- `alphaquick book --at` says when the moment asked is before the file's
+  first book update (L2: the ladder is empty for that reason) or before its
+  first block (order log: the book shown is the one the file starts from).
+- `samples.fetch` says when a download was cut short (bytes received of
+  bytes expected), names the limit of 30 downloads an hour when the site
+  answers 429, and reports a connection broken mid-download as a
+  `SampleError`.
+- `frames.orderlog_trades` raises `FormatError` on an order id above 2**63
+  (a damaged file) instead of a `TypeError`.
+- `wallets.load` raises `FormatError` on a line without an address (before:
+  `KeyError`); `alphaquick info` reads a wallet file whose first line has no
+  snapshot height.
+
 ## 0.3.3 (2026-12-01)
 
 - `frames.l2_quotes(..., one_sided=True)`: a row also after an update that

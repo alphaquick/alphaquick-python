@@ -30,9 +30,12 @@ Source = Union[str, "os.PathLike[str]", BinaryIO]
 
 _INT32 = struct.Struct("<i")
 _DIFF_WIDTHS = (0, 1, 2, 4)
-# A frame larger than this is not something the writers produce: the file is
-# not a capture, or is damaged.
-_MAX_FRAME = 1 << 30
+#: The largest block, and the largest frame, a file may hold: 64 MiB. The
+#: recorders and converters write blocks of 64 KiB or 256 KiB; a larger size
+#: is not a capture, or is damaged, and is refused before anything is
+#: allocated for it (a few damaged bytes must not ask for a gigabyte).
+MAX_BLOCK = 64 << 20
+_MAX_FRAME = MAX_BLOCK + 5  # a stored block and the frame header before it
 
 
 class FormatError(ValueError):
@@ -57,10 +60,12 @@ def decode_frame(frame: bytes) -> bytes:
     payload = frame[1 + width:]
     if diff == 0:
         return bytes(payload)
-    # LZ4 expands at most about 255 times: refuse a frame that claims more
-    # before allocating for it (a few damaged bytes must not ask for a gigabyte).
+    # LZ4 expands at most about 255 times, and no writer makes a block larger
+    # than MAX_BLOCK: refuse a frame that claims more before allocating for it.
     if diff > len(payload) * 255 + 16:
         raise FormatError(f"frame claims {len(payload) + diff} bytes from {len(payload)}: not an LZ4 block")
+    if len(payload) + diff > MAX_BLOCK:
+        raise FormatError(f"frame claims a block of {len(payload) + diff} bytes, more than the {MAX_BLOCK} a file may hold")
     try:
         return lz4.block.decompress(payload, uncompressed_size=len(payload) + diff)
     except lz4.block.LZ4BlockError as error:
@@ -81,7 +86,7 @@ def _blocks_of(stream: BinaryIO) -> Iterator[bytes]:
             raise TruncatedFileError("the file ends inside a frame length")
         (length,) = _INT32.unpack(head)
         if length <= 0 or length > _MAX_FRAME:
-            raise FormatError(f"invalid frame length {length}")
+            raise FormatError(f"invalid frame length {length}: not an AlphaQuick .bin.lz4 file, or a damaged one")
         frame = stream.read(length)
         if len(frame) < length:
             raise TruncatedFileError(f"the file ends inside a frame ({len(frame)} of {length} bytes)")

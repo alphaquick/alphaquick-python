@@ -34,10 +34,21 @@ def _sz(value: int) -> str:
 
 
 def _kind_of(path: str) -> str:
+    parsed = names.parse_l2_name(path)
+    if parsed is not None and parsed.continuity:
+        raise ValueError(f"{os.path.basename(path)} is a continuity file (JSON lines: the seeds and gaps of the feed), "
+                         "not a data file: give the .bin.lz4 file next to it (the commands read the continuity "
+                         "file beside it, or the one given with --continuity)")
     kind = names.file_kind(path) or detect(path)
-    if kind is None:
-        raise FormatError("the file holds no records")
+    if kind is None or (kind != "wallets" and os.path.getsize(path) <= 4):
+        raise FormatError("the file holds no records" + ("" if os.path.getsize(path) else ": it is empty (0 bytes)"))
     return kind
+
+
+def _need_meta(replay: orderlog.Replay, truncated: Optional[FormatError]) -> None:
+    """An order-log file starts with its META record: without one there is nothing to report."""
+    if replay.meta is None:
+        raise truncated or FormatError("the file has no META record: it is not an order-log file")
 
 
 def _no_wallets(kind: str, command: str) -> None:
@@ -87,8 +98,9 @@ def cmd_info(args: argparse.Namespace) -> int:
     print(f"{os.path.basename(path)}  ({_mb(size)})")
     if kind == "wallets":
         header = wallets.meta(path)
+        height = header.get("snapshot_height")
         print(f"Wallets at the start of {header.get('date')}: the exchange snapshot of block "
-              f"{header.get('snapshot_height', '?'):,} at {header.get('snapshot_time', '?')}")
+              f"{f'{height:,}' if isinstance(height, int) else '?'} at {header.get('snapshot_time', '?')}")
         print(f"{len(header.get('dexes', {})):,} perpetual dexes, {len(header.get('tokens', {})):,} spot tokens")
         print(f"{wallets.count(path):,} accounts")
         return 0
@@ -119,6 +131,8 @@ def cmd_info(args: argparse.Namespace) -> int:
                     book.apply(event)
         except TruncatedFileError as error:
             truncated = error
+        if truncated is not None and first is None:
+            raise truncated  # cut before its first record: there is nothing to report
         print(f"{depth:,} depth updates ({clears:,} snapshots start), {trades:,} trades")
         if first is not None:
             print(f"from {ticks_to_datetime(first):%Y-%m-%d %H:%M:%S.%f} to {ticks_to_datetime(last):%Y-%m-%d %H:%M:%S.%f} UTC")
@@ -154,6 +168,7 @@ def cmd_info(args: argparse.Namespace) -> int:
                 first_block = record
     except TruncatedFileError as error:
         truncated = error
+    _need_meta(replay, truncated)
     meta = replay.meta
     if meta is not None:
         market = names.parse_orderlog_name(path)
@@ -242,11 +257,18 @@ def cmd_book(args: argparse.Namespace) -> int:
             l2.replay_into(book, l2.read_l2(path, continuity=continuity), until)
         except TruncatedFileError as error:
             truncated = error
+        if truncated is not None and book.time is None:
+            raise truncated  # cut before its first book update: there is no book to show
         if truncated is not None and book.time is not None:
             print(f"(the file ends at {ticks_to_datetime(book.time):%Y-%m-%d %H:%M:%S.%f} UTC: the book below is from there)")
         elif until is not None and book.at_end and book.time is not None and book.time < until:
             print(f"(the file's last book update is at {ticks_to_datetime(book.time):%Y-%m-%d %H:%M:%S.%f} UTC, before "
                   "the moment asked: the book below is as of then, and the file does not show whether it changed after)")
+        elif until is not None and book.time is None:
+            first = next((e for e in l2.read_l2(path) if type(e) is l2.DepthUpdate), None)
+            if first is not None:
+                print(f"(the file's first book update is at {ticks_to_datetime(first.time):%Y-%m-%d %H:%M:%S.%f} UTC, after "
+                      "the moment asked: the file holds no book for it)")
         bids, asks = book.depth(args.levels)
         _print_ladder([(p, s, None) for p, s in bids], [(p, s, None) for p, s in asks])
         if not book.consistent:
@@ -261,12 +283,17 @@ def cmd_book(args: argparse.Namespace) -> int:
         replay.run(until)
     except TruncatedFileError as error:
         truncated = error
+        _need_meta(replay, truncated)
         if replay.block is not None:
             print(f"(the file ends at block {replay.block.number:,}, {replay.block.datetime:%Y-%m-%d %H:%M:%S.%f} UTC: the book below is from there)")
     else:
+        _need_meta(replay, None)
         if until is not None and replay.at_end and replay.block is not None and replay.block.time < until:
             print(f"(the file's last block is {replay.block.number:,}, at {replay.block.datetime:%Y-%m-%d %H:%M:%S.%f} UTC, "
                   "before the moment asked: the book below is as of then, and the file does not show whether it changed after)")
+        elif until is not None and replay.block is not None and replay.block.time > until:
+            print(f"(the file starts from block {replay.block.number:,}, at {replay.block.datetime:%Y-%m-%d %H:%M:%S.%f} UTC, "
+                  "after the moment asked: the book below is the one the file starts from)")
     book = replay.book
     _print_ladder(book.depth(orderlog.BID, args.levels), book.depth(orderlog.ASK, args.levels))
     if args.queue:
@@ -305,6 +332,7 @@ def cmd_positions(args: argparse.Namespace) -> int:
         replay.run(until)
     except TruncatedFileError as error:
         truncated = error
+    _need_meta(replay, truncated)
     if not replay.tracks_positions:
         raise ValueError("positions are followed in perpetual files only (PERPS, HIP3); in a spot or HIP-4 file "
                          "a trade's start position is the account's token balance")
@@ -504,6 +532,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return args.func(args)
     except (FormatError, ValueError, samples.SampleError, FileNotFoundError, ImportError) as error:
         print(f"alphaquick: {error}", file=sys.stderr)
+        return 1
+    except OverflowError as error:  # a time or a number no real record holds
+        print(f"alphaquick: the file is damaged: a record holds a value out of range ({error})", file=sys.stderr)
         return 1
 
 

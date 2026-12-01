@@ -12,7 +12,7 @@ import itertools
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from . import l2, orderlog
-from ._container import Source
+from ._container import FormatError, Source
 from ._time import SCALE, TICKS_AT_UNIX_EPOCH
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -189,8 +189,11 @@ def orderlog_trades(source: Source, *, exact: bool = False) -> "pd.DataFrame":
                "maker_position", "taker_position", "flags", "system_print", "kind"]
     frame = _frame(rows, columns, ("price", "size", "maker_position", "taker_position"), exact)
     # Order ids can be missing: nullable integers keep them exact.
-    frame["maker_oid"] = frame["maker_oid"].astype("Int64")
-    frame["taker_oid"] = frame["taker_oid"].astype("Int64")
+    try:
+        frame["maker_oid"] = frame["maker_oid"].astype("Int64")
+        frame["taker_oid"] = frame["taker_oid"].astype("Int64")
+    except (TypeError, ValueError, OverflowError):
+        raise FormatError("a trade holds an order id above 2**63, which no order has: the file is damaged") from None
     frame["system_print"] = frame["system_print"].astype(bool)
     if replay is None or replay.meta is None or not replay.meta.is_outcome:
         frame = frame.drop(columns=["kind"])

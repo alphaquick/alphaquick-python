@@ -19,9 +19,11 @@ once. The BTC order-log sample is 3.2 GB: fetch it only when you mean to.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import shutil
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -166,14 +168,21 @@ def _fetch_one(sample: Sample, folder: Path, quiet: bool) -> Path:
     try:
         with os.fdopen(fd, "wb") as out, urllib.request.urlopen(request, timeout=60) as response:
             shutil.copyfileobj(response, out, 1 << 20)
+        got = tmp.stat().st_size
+        if got < sample.size:
+            raise SampleError(f"the download of {sample.filename} was cut short ({got:,} of {sample.size:,} bytes): "
+                              "run it again")
         if not _valid(tmp, sample):
             raise SampleError(
                 f"{sample.filename} did not arrive as expected (size or SHA-256 differ). The sample may have "
                 "been replaced on alphaquick.io: update alphaquick, or download it by hand from " + sample.url)
         tmp.chmod(0o644)  # mkstemp makes it private to its owner; a downloaded sample is not secret
         os.replace(tmp, target)
-    except OSError as error:
-        raise SampleError(f"could not download {sample.url}: {error}") from error
+    except (OSError, http.client.HTTPException) as error:  # HTTPException: the connection broke mid-download
+        hint = ""
+        if isinstance(error, urllib.error.HTTPError) and error.code == 429:
+            hint = " (alphaquick.io allows 30 sample downloads an hour per address: try again later)"
+        raise SampleError(f"could not download {sample.url}: {error or type(error).__name__}{hint}") from error
     finally:
         tmp.unlink(missing_ok=True)
     return target
