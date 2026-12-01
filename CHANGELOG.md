@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2 (2026-12-01)
+
+- `samples.SAMPLES["orderlog-btc"]` (the 3.2 GB BTC order log of
+  24 November 2026) has its SHA-256, so `samples.fetch` checks what arrives,
+  as it does for every other sample (it was checked by size only).
+- Tests: with `ALPHAQUICK_REQUIRE_SAMPLES=1` (`all` for the large ones too) a
+  sample test whose file is missing fails instead of being skipped; CI sets it.
+
 ## 0.3.1 (2026-11-30)
 
 - `Replay.user_id(address)`: the account id of an address in a file (ids are

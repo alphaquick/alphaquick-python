@@ -61,6 +61,8 @@ jobs:
       - name: Tests, the real samples included
         env:
           ALPHAQUICK_CACHE: samples-cache
+          # The small samples are in the cache: a test that cannot find one fails, it is not skipped.
+          ALPHAQUICK_REQUIRE_SAMPLES: "1"
         run: pytest -ra
       - name: The command line on the samples
         env:
@@ -107,6 +109,7 @@ jobs:
       - env:
           ALPHAQUICK_CACHE: samples-cache
           ALPHAQUICK_FETCH_SAMPLES: all
+          ALPHAQUICK_REQUIRE_SAMPLES: all
         run: |
           pytest -ra tests/test_samples.py -k xyz_cl
           alphaquick positions samples-cache/samples/hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4 --at 12:00 --top 5

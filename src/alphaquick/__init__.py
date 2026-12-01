@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 from ._container import FormatError, TruncatedFileError, iter_blocks, iter_raw_records
 from ._time import (

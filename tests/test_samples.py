@@ -6,6 +6,10 @@ ALPHAQUICK_FETCH_SAMPLES=1 lets the tests download the small ones (about
 28 MB: PURR/USDC, the Arsenal HIP-4 market and Hyperliquid BTC L2 with its
 continuity file). The xyz:CL order log (470 MB) runs when it is cached, or with
 ALPHAQUICK_FETCH_SAMPLES=all.
+
+A sample that is not there is skipped, unless ALPHAQUICK_REQUIRE_SAMPLES says
+it must run: ``1`` for the small ones (CI), ``all`` for every one. Then a
+missing sample fails the test instead of passing it unrun.
 """
 
 import collections
@@ -28,6 +32,9 @@ def sample(name: str):
     allowed = os.environ.get("ALPHAQUICK_FETCH_SAMPLES", "")
     if not cached.exists() and not (allowed == "all" or (allowed == "1" and name not in LARGE)):
         how = "all" if name in LARGE else "1"
+        required = os.environ.get("ALPHAQUICK_REQUIRE_SAMPLES", "")
+        if required == "all" or (required == "1" and name not in LARGE):
+            pytest.fail(f"sample {name} is required (ALPHAQUICK_REQUIRE_SAMPLES={required}) but not cached")
         pytest.skip(f"sample {name} not cached; set ALPHAQUICK_FETCH_SAMPLES={how} to download it")
     return samples.fetch(name)
 
@@ -41,7 +48,7 @@ def test_the_samples_are_cached_under_their_folders():
     entry = samples.SAMPLES["orderlog-hip4"]
     assert entry.relative_path == "hyperliquid-orderlog/HIP4/" + entry.filename
     assert samples.SAMPLES["l2-btc-hyperliquid"].relative_path == "l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4"
-    assert all(s.sha256 for s in samples.SAMPLES.values() if s.name != "orderlog-btc")
+    assert all(s.sha256 for s in samples.SAMPLES.values())  # the 3.2 GB BTC order log too
 
 
 def test_spot_order_log_purr_usdc():

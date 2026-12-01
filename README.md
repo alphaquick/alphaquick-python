@@ -18,7 +18,7 @@ a file without writing code.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.1"
+pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.2"
 alphaquick --version
 ```
 
