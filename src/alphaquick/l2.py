@@ -368,7 +368,8 @@ class L2Book:
         #: False from a :class:`Gap` until the next update with CLEAR: the
         #: levels are the last ones before the gap, no longer the venue's.
         self.known = True
-        #: The gap the book is in while ``known`` is False, else None.
+        #: The gap the book is in while ``known`` is False (the first one, when
+        #: several come before the next fresh book), else None.
         self.gap: Optional[Gap] = None
         #: Time of the last update applied (ticks), or None.
         self.time: int | None = None
@@ -400,9 +401,14 @@ class L2Book:
         self.time = update.time
 
     def apply_gap(self, gap: Optional[Gap] = None) -> None:
-        """The feed broke: the book is not known until the next update with CLEAR."""
+        """The feed broke: the book is not known until the next update with CLEAR.
+
+        When several gaps come before that update, :attr:`gap` stays the first:
+        it is when the book stopped being the venue's.
+        """
+        if self.known or self.gap is None:
+            self.gap = gap
         self.known = False
-        self.gap = gap
 
     def clear(self) -> None:
         self.bids.clear()

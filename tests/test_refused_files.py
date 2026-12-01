@@ -212,3 +212,18 @@ def test_an_order_id_no_order_has_is_damage_not_a_type_error(tmp_path):
                                + trade(ol.BID, 100.0, 1.0, 2**63 + 5, 7, 1, 1, time=T0 + 10)))
     with pytest.raises(aq.FormatError, match="order id above"):
         frames.orderlog_trades(path)
+
+
+def test_the_first_of_several_gaps_is_kept_until_the_book_is_fresh():
+    book = aq.L2Book()
+    book.apply(l2.DepthUpdate(T0, 100 * 10**8, 10**8, l2.BUY | l2.CLEAR | l2.END_OF_TRANSACTION))
+    first, second = l2.Gap(T0 + 10, "disconnect"), l2.Gap(T0 + 20, "sequence")
+    book.apply(first)
+    book.apply(second)
+    assert not book.known and book.gap is first
+    book.apply(l2.DepthUpdate(T0 + 30, 100 * 10**8, 10**8, l2.BUY | l2.CLEAR | l2.END_OF_TRANSACTION))
+    assert book.known and book.gap is None
+    book.apply_gap(second)
+    assert book.gap is second
+    book.apply_gap()  # no detail given: the first gap stays
+    assert book.gap is second

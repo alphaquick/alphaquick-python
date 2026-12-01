@@ -400,7 +400,7 @@ on, so a cut file never passes for a finished one; `alphaquick info` and
 A file that is not what it is taken for is refused with a reason
 (`alphaquick.FormatError`), not read as an empty day: an L2 file given to
 `Replay` or `read_orderlog`, a frame or block larger than any writer makes
-(64 MiB; the size is checked before memory is taken for it), and on the
+(32 MiB; the size is checked before memory is taken for it), and on the
 command line a file with no records or a `.continuity.jsonl` file given as
 data. The files carry no checksum of their own: the
 [Data API](https://docs.alphaquick.io/data/api) gives each file's size, and

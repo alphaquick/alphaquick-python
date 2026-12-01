@@ -6,7 +6,7 @@ Files that are not what they are taken for are refused with a reason instead
 of being read as an empty or a finished file.
 
 - **Sizes are checked before memory is taken for them.** A frame or a block
-  larger than 64 MiB (the writers make blocks of 64 KiB or 256 KiB) is a
+  larger than 32 MiB (the writers make blocks of 64 KiB or 256 KiB) is a
   `FormatError`. Before, a length of up to 1 GiB was accepted: nine damaged
   bytes made the reader reserve a gigabyte, and a crafted 4 MB file expand
   to one.
@@ -19,6 +19,10 @@ of being read as an empty or a finished file.
   `TruncatedFileError` (or any `FormatError`), `Replay.run` and iterating
   raise it again and `Replay.at_end` stays False. Before, reading on returned
   quietly with `at_end` True, as if the cut file had ended.
+- `L2Book.gap` stays the first gap when several come before the next fresh
+  book (`apply_gap` replaced it with the latest): it is when the book stopped
+  being the venue's, and what `alphaquick book` and `info` name in their
+  warning. The Rust crate already did this.
 - Command line: a file with no records (0 bytes, or the 4-byte header alone)
   and a file cut before its first record are errors under every name (before,
   a file with a data file's name printed zeros and exit code 0); an
