@@ -244,6 +244,9 @@ def cmd_book(args: argparse.Namespace) -> int:
             truncated = error
         if truncated is not None and book.time is not None:
             print(f"(the file ends at {ticks_to_datetime(book.time):%Y-%m-%d %H:%M:%S.%f} UTC: the book below is from there)")
+        elif until is not None and book.at_end and book.time is not None and book.time < until:
+            print(f"(the file's last book update is at {ticks_to_datetime(book.time):%Y-%m-%d %H:%M:%S.%f} UTC, before "
+                  "the moment asked: the book below is as of then, and the file does not show whether it changed after)")
         bids, asks = book.depth(args.levels)
         _print_ladder([(p, s, None) for p, s in bids], [(p, s, None) for p, s in asks])
         if not book.consistent:
@@ -260,6 +263,10 @@ def cmd_book(args: argparse.Namespace) -> int:
         truncated = error
         if replay.block is not None:
             print(f"(the file ends at block {replay.block.number:,}, {replay.block.datetime:%Y-%m-%d %H:%M:%S.%f} UTC: the book below is from there)")
+    else:
+        if until is not None and replay.at_end and replay.block is not None and replay.block.time < until:
+            print(f"(the file's last block is {replay.block.number:,}, at {replay.block.datetime:%Y-%m-%d %H:%M:%S.%f} UTC, "
+                  "before the moment asked: the book below is as of then, and the file does not show whether it changed after)")
     book = replay.book
     _print_ladder(book.depth(orderlog.BID, args.levels), book.depth(orderlog.ASK, args.levels))
     if args.queue:

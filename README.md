@@ -18,7 +18,7 @@ a file without writing code.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.2"
+pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.3"
 alphaquick --version
 ```
 
@@ -165,7 +165,9 @@ until that update. Use `book.consistent and book.known`.
 `l2.book_at(path, aq.datetime_to_ticks(moment))` gives the book at a moment
 (it reads the continuity file next to `path` by default; check `book.known`).
 Only depth updates decide where it stops, so a trade stamped a little later
-does not cut the book short.
+does not cut the book short. When the file has no depth update after the
+moment (it was cut short, as a preview is), `book.at_end` is True and the book
+is as of `book.time`, which can be well before the moment.
 
 `aq.L2Book(uncross=True)` drops the levels a new level crosses, as Depth
 Replay does. It is there for BINANCE_USDM and ASTER files up to 2026-11-25:
@@ -381,10 +383,15 @@ trades.to_parquet("trades.parquet")
 Floats by default; `exact=True` keeps the integers × 10⁸. `l2_quotes` reads
 the continuity file next to the data file: there are no rows inside a gap,
 and the gap itself is a row with the quotes missing, so the last quote before
-a gap is not carried through it (by `merge_asof`, for example).
+a gap is not carried through it (by `merge_asof`, for example). Its rows have
+both sides; to carry the book's state forward, a side that empties included,
+use `l2_quotes(l2_path, one_sided=True)`: a side without levels is a missing
+price and size, and a column `known` tells the book's rows from the gaps'.
 
 `replay.run(until=…)` always reads the file's first block, which holds the book
-at 00:00 UTC, so a moment before the day gives the day-start book. A truncated
+at 00:00 UTC, so a moment before the day gives the day-start book. When the
+file has no block after the moment, `replay.at_end` is True and the book is as
+of `replay.block`, which can be well before the moment. A truncated
 file (an interrupted download) raises `alphaquick.TruncatedFileError` after
 yielding everything before the cut; `alphaquick info` and `book` report what
 it holds, with a warning.

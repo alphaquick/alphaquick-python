@@ -1011,6 +1011,7 @@ class Replay:
         self._outcome_file = False
         self._reader: Optional[Iterator[OrderLogRecord]] = None
         self._pending: Optional[OrderLogRecord] = None
+        self._exhausted = False  # the reader has no record left
         # Orders removed in the current block, with their flags: a block's
         # removals are meant to follow its trades, and a file that writes one
         # first must not lose the maker's book (Order-Log Replay regroups too).
@@ -1056,8 +1057,19 @@ class Replay:
             else:
                 record = next(self._reader, None)
                 if record is None:
+                    self._exhausted = True
                     return
             yield record
+
+    @property
+    def at_end(self) -> bool:
+        """True once every record of the file has been applied.
+
+        After ``run(until=…)`` it means the file has no block later than
+        ``until``: the book is the file's last, as of :attr:`block`, which can
+        be well before the moment asked (a file cut short, such as a preview).
+        """
+        return self._exhausted and self._pending is None
 
     def _step(self, record: OrderLogRecord) -> None:
         kind = type(record)

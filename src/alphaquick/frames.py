@@ -95,7 +95,8 @@ def l2_trades(source: Source, *, exact: bool = False) -> "pd.DataFrame":
     return _frame(rows, ["time", "price", "volume", "side", "trade_id"], ("price", "volume"), exact)
 
 
-def l2_quotes(source: Source, *, exact: bool = False, uncross: bool = False, continuity: Any = "auto") -> "pd.DataFrame":
+def l2_quotes(source: Source, *, exact: bool = False, uncross: bool = False, continuity: Any = "auto",
+              one_sided: bool = False) -> "pd.DataFrame":
     """Best bid and ask after each update that ends a transaction (the book is consistent there).
 
     Columns ``time, bid, bid_size, ask, ask_size``; a row is written only while
@@ -107,6 +108,15 @@ def l2_quotes(source: Source, *, exact: bool = False, uncross: bool = False, con
     ``pandas.merge_asof``). That row's time is the gap's, or the last quote's
     when the gap's is earlier. With ``exact=True`` the four columns are pandas'
     nullable ``Int64``.
+
+    By default an update that leaves a side without levels writes no row, so
+    the last two-sided row looks current until that side has a level again.
+    With ``one_sided=True`` such an update writes a row too: the empty side's
+    price and size are missing and the other side's are there (all four
+    missing when the book is empty). The frame then has a column ``known``,
+    True for a row of the book and False for the row of a gap. Carried
+    forward (``merge_asof``, ``ffill``), these rows give the book's best
+    prices at any moment, a side that has emptied included.
     """
     book = l2.L2Book(uncross=uncross)
     rows = []
@@ -119,12 +129,16 @@ def l2_quotes(source: Source, *, exact: bool = False, uncross: bool = False, con
             if book.consistent and book.known:
                 bid, ask = book.bids.best(), book.asks.best()
                 if bid is not None and ask is not None:
-                    rows.append((event.time, bid, book.bids.size[bid], ask, book.asks.size[ask]))
+                    rows.append((event.time, bid, book.bids.size[bid], ask, book.asks.size[ask], True))
+                    quoted, last = True, event.time
+                elif one_sided:
+                    rows.append((event.time, bid, None if bid is None else book.bids.size[bid],
+                                 ask, None if ask is None else book.asks.size[ask], True))
                     quoted, last = True, event.time
         elif kind is l2.Gap:
             book.apply_gap(event)
             if quoted:
-                rows.append((max(event.time, last), None, None, None, None))
+                rows.append((max(event.time, last), None, None, None, None, False))
                 quoted = False
     pd = _pandas()
     ticks = pd.Series([row[0] for row in rows], dtype="int64")
@@ -133,6 +147,8 @@ def l2_quotes(source: Source, *, exact: bool = False, uncross: bool = False, con
         values = [row[i] for row in rows]
         # straight from the integers: a float on the way would round large sizes
         frame[column] = pd.array(values, dtype="Int64") if exact else pd.Series(values, dtype="float64") / SCALE
+    if one_sided:
+        frame["known"] = pd.Series([row[5] for row in rows], dtype="bool")
     return frame
 
 

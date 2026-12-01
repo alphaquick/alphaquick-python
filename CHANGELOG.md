@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.3 (2026-12-01)
+
+- `frames.l2_quotes(..., one_sided=True)`: a row also after an update that
+  leaves a side of the book without levels, with that side's price and size
+  missing, and a column `known` (False for a gap's row). Carried forward, the
+  rows give the best prices at any moment; the default rows (both sides only)
+  kept the last two-sided quote until the emptied side had a level again.
+  Without the option the frame is as before.
+- `L2Book.at_end` (set by `l2.book_at` and `l2.replay_into`) and
+  `Replay.at_end`: True when the file ran out before the moment asked, so the
+  book is the file's last (as of `book.time`, `replay.block`), not the
+  moment's. `alphaquick book --at` says so when it happens (a preview cut
+  short, for example) instead of printing the last book under the moment.
+
 ## 0.3.2 (2026-12-01)
 
 - `samples.SAMPLES["orderlog-btc"]` (the 3.2 GB BTC order log of

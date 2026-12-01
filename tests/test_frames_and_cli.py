@@ -164,6 +164,68 @@ def test_l2_quotes_do_not_carry_a_book_through_a_gap(gapped_file):
     assert frames.l2_quotes(big, exact=True)["bid_size"].iloc[0] == 100_000_000_000_000_001
 
 
+def test_l2_quotes_one_sided(tmp_path, gapped_file):
+    """A side that empties: no row by default; a row with that side missing with one_sided=True."""
+    second = 10_000_000
+    path = tmp_path / "X_EX_20261023.bin.lz4"
+    path.write_bytes(container(
+        depth(T0, 100.0, 1.0, l2.BUY | l2.CLEAR)
+        + depth(T0, 101.0, 1.0, l2.SELL | l2.END_OF_TRANSACTION)
+        + depth(T0 + 15 * second // 10, 101.0, 0.0, l2.SELL | l2.END_OF_TRANSACTION)  # the only ask goes
+        + l2_trade(T0 + 25 * second // 10, 100.0, 0.5, l2.SIDE_SELL, 1)
+        + depth(T0 + 35 * second // 10, 102.0, 1.0, l2.SELL | l2.END_OF_TRANSACTION)
+        + depth(T0 + 45 * second // 10, 100.0, 0.0, l2.BUY)  # the book empties
+        + depth(T0 + 45 * second // 10, 102.0, 0.0, l2.SELL | l2.END_OF_TRANSACTION)
+    ))
+    two = frames.l2_quotes(path)
+    assert list(two.columns) == ["time", "bid", "bid_size", "ask", "ask_size"]  # as before 0.3.3
+    assert two[["bid", "ask"]].values.tolist() == [[100.0, 101.0], [100.0, 102.0]]
+    one = frames.l2_quotes(path, one_sided=True)
+    assert list(one.columns) == ["time", "bid", "bid_size", "ask", "ask_size", "known"]
+    assert one["known"].tolist() == [True] * 4
+    values = one[["bid", "bid_size", "ask", "ask_size"]]
+    assert values.astype(object).where(values.notna(), None).values.tolist() == [
+        [100.0, 1.0, 101.0, 1.0], [100.0, 1.0, None, None], [100.0, 1.0, 102.0, 1.0], [None, None, None, None]]
+    assert one["time"].iloc[1] == pd.Timestamp(aq.ticks_to_datetime(T0 + 15 * second // 10))
+    exact = frames.l2_quotes(path, exact=True, one_sided=True)
+    assert exact["ask"].isna().tolist() == [False, True, False, True] and exact["bid"].iloc[1] == 100 * P
+    # carried forward: at 2.9 s the ask is gone and the bid stays, at 3.9 s the ask is 102
+    at = pd.DataFrame({"time": [pd.Timestamp(aq.ticks_to_datetime(T0 + t * second // 10)) for t in (29, 39)]})
+    at["time"] = at["time"].astype(one["time"].dtype)
+    asof = pd.merge_asof(at, one, on="time")
+    assert pd.isna(asof["ask"].iloc[0]) and asof["bid"].iloc[0] == 100.0 and asof["ask"].iloc[1] == 102.0
+    # a gap is a row with known False; on a book that never empties a side the rows are the default ones
+    gapped = frames.l2_quotes(gapped_file, one_sided=True)
+    assert gapped["known"].tolist() == [True, True, False, True]
+    assert gapped.drop(columns="known").equals(frames.l2_quotes(gapped_file))
+
+
+def test_a_moment_after_the_file_ends(l2_file, orderlog_file, capsys):
+    """book_at and Replay.run(until) say when the file ran out before the moment (a preview cut, say)."""
+    from test_orderlog import B1, B3
+    late = T0 + 12 * 3600 * 10_000_000
+    inside = l2.book_at(l2_file, T0 + 15)
+    assert not inside.at_end and inside.time == T0 + 10
+    after = l2.book_at(l2_file, late)
+    assert after.at_end and after.time == T0 + 40
+    assert l2.replay_into(l2.L2Book(), l2.read_l2(l2_file)).at_end  # no until: read to the end
+    replay = aq.Replay(orderlog_file)
+    assert not replay.at_end
+    replay.run(until=B1)
+    assert not replay.at_end and replay.block.number == 500
+    replay.run(until=late)
+    assert replay.at_end and replay.block.number == 502 and replay.block.time == B3
+    assert aq.Replay(orderlog_file).run().at_end
+    assert cli.main(["book", str(l2_file), "--at", "12:00"]) == 0
+    out = capsys.readouterr().out
+    assert "the file's last book update is at 2026-10-23 00:00:00.000004 UTC, before the moment asked" in out
+    assert cli.main(["book", str(orderlog_file), "--at", "12:00"]) == 0
+    assert "the file's last block is 502, at 2026-10-23 00:00:00.300000 UTC, before the moment asked" in capsys.readouterr().out
+    for path, moment in ((l2_file, "00:00:00.000001"), (orderlog_file, "00:00:00.1")):
+        assert cli.main(["book", str(path), "--at", moment]) == 0
+        assert "before the moment asked" not in capsys.readouterr().out
+
+
 def test_cli_warns_inside_a_gap(gapped_file, capsys):
     moment = aq.ticks_to_datetime(TR2).strftime("%H:%M:%S.%f")
     assert cli.main(["book", str(gapped_file), "--at", moment]) == 0

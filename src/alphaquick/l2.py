@@ -372,6 +372,11 @@ class L2Book:
         self.gap: Optional[Gap] = None
         #: Time of the last update applied (ticks), or None.
         self.time: int | None = None
+        #: Set by :func:`replay_into` and :func:`book_at`: True when the events
+        #: ran out before a depth update later than ``until``. The book is then
+        #: the file's last, as of :attr:`time`, which can be well before the
+        #: moment asked (a file cut short, such as a preview).
+        self.at_end = False
 
     def apply(self, update: Union[DepthUpdate, Gap]) -> None:
         """Apply a depth update (a :class:`Gap` goes to :meth:`apply_gap`)."""
@@ -450,7 +455,10 @@ def replay_into(book: L2Book, events: Iterable[L2Event], until: Optional[int] = 
     Trades are passed over and do not decide where to stop. A gap later than
     ``until`` is not applied. ``until`` None applies everything. When reading
     fails part way (a truncated file), ``book`` holds what was read.
+    ``book.at_end`` tells whether the events ran out first: then no depth
+    update came after ``until``, and the book is as of ``book.time``.
     """
+    book.at_end = False
     for event in events:
         kind = type(event)
         if kind is DepthUpdate:
@@ -459,4 +467,6 @@ def replay_into(book: L2Book, events: Iterable[L2Event], until: Optional[int] = 
             book.apply(event)  # type: ignore[arg-type]
         elif kind is Gap and (until is None or event.time <= until):
             book.apply_gap(event)  # type: ignore[arg-type]
+    else:
+        book.at_end = True
     return book
