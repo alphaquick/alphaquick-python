@@ -145,6 +145,18 @@ def test_perpetual_positions_xyz_cl():
     assert sum(p.size for p in replay.positions.values()) == 0  # every long has a short
 
 
+def test_the_wallet_file_sample():
+    from alphaquick import fees, wallets
+    path = sample("orderlog-wallets")
+    header = wallets.meta(path)
+    assert header["date"] == 20261124 and "sample" in header
+    lines = list(wallets.read(path))
+    assert len(lines) == 53_004
+    assert [w["a"] for w in lines] == sorted(w["a"] for w in lines)
+    with_rates = [w for w in lines if "fee_rates" in w]
+    assert with_rates and all(fees.FeeModel.of(w).source == "wallet" for w in with_rates)
+
+
 def test_l2_whole_day_with_its_gaps():
     path = sample("l2-btc-hyperliquid")
     lines = l2.read_continuity(sample("l2-btc-hyperliquid-continuity"))

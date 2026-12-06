@@ -18,7 +18,7 @@ a file without writing code.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.4"
+pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.5"
 alphaquick --version
 ```
 
@@ -64,6 +64,7 @@ on alphaquick.io):
 | `orderlog-purr` | `hyperliquid-orderlog/SPOT/PURR_USDC_HLC_20261124.bin.lz4`: PURR/USDC spot, 24 Nov 2026 | 15 MB |
 | `orderlog-hip4` | `hyperliquid-orderlog/HIP4/2026-2027-UEFA-Champions-League-winner-Arsenal_id1481_HLC_20261124.bin.lz4`: a HIP-4 market, both books | 1 MB |
 | `orderlog-xyz-cl` | `hyperliquid-orderlog/HIP3/xyz_CL_HLC_20261124.bin.lz4`: xyz:CL (HIP-3), with the 00:00 positions | 470 MB |
+| `orderlog-wallets` | `hyperliquid-orderlog/WALLETS_HLC_20261124.jsonl.lz4`: the wallet file of the day, cut to the accounts of the four order-log samples | 7.4 MB |
 | `orderlog-btc` | `hyperliquid-orderlog/PERPS/BTC_HLC_20261124.bin.lz4`: BTC perpetual, with the 00:00 positions | 3.2 GB |
 | `l2-btc-hyperliquid` | `l2-depth-trades/BTC_HYPERLIQUID_20261127.bin.lz4` | 11 MB |
 | `l2-btc-hyperliquid-bbo` | `l2-depth-trades/BTC_HYPERLIQUID_BBO_20261127.bin.lz4`: best bid and offer | 16 MB |
@@ -298,6 +299,21 @@ for wallet in wallets.read("WALLETS_HLC_20261124.jsonl.lz4"):
 
 `wallets.load(path)` gives `(meta, {address: wallet})` for the whole file
 (about 2.5 million accounts) and `wallets.count(path)` the number of accounts.
+
+What a fill cost in trading fees follows from the account's line
+(`alphaquick.fees`): its own rates (`fee_rates`, the base schedule without
+them), 4% off for a referred account, times the market's multiplier on a
+HIP-3 market (0.2 in growth mode, as xyz:CL was):
+
+```python
+from alphaquick import fees
+
+model = fees.FeeModel.of(wallet, hip3_multiplier=0.2)   # wallet: its line, or None
+fee = model.fee(price * size, maker=True)                 # USDC; a rebate is negative
+```
+
+Builder fees and funding are not in the files. See
+https://docs.alphaquick.io/data/hyperliquid-order-log#trading-fees
 
 ### HIP-4 outcome (prediction) markets
 
