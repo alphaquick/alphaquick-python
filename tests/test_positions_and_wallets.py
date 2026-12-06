@@ -101,3 +101,23 @@ def test_positions_frame(perp_file):
     assert str(exact["size"].dtype) == "Int64" and len(exact) == 3
     assert exact["entry_price"].tolist()[0] == 10_333_333_333
     assert exact["unrealized"].isna().all()  # the book has no bid: no mid, no unrealized PnL
+
+
+def test_fees_from_the_wallet_file():
+    from alphaquick import fees
+    # 24 Nov 2026, xyz:CL (growth mode): own rates 4.05 / 1.35 bps, referred -> 0.7776 / 0.2592 bps
+    own = {"a": "0x" + "02" * 20, "fee_rates": [0.000405, 0.000135, 0.0007, 0.0004], "referrer": "0x" + "5a" * 20}
+    model = fees.FeeModel.of(own, hip3_multiplier=fees.HIP3_GROWTH_MULTIPLIER)
+    assert model.source == "wallet" and model.referral
+    assert model.rate(False) == pytest.approx(0.00007776) and model.rate(True) == pytest.approx(0.00002592)
+    assert fees.FeeModel.of(own, referral=False).rate(False) == pytest.approx(0.000405)
+    # no rates of its own, or not in the file: the base schedule
+    for wallet in (WALLET_LINES[2], None):
+        base = fees.FeeModel.of(wallet)
+        assert base.source == "base" and not base.referral
+        assert base.fee(10_000.0, maker=False) == pytest.approx(4.5) and base.fee(10_000.0, maker=True) == pytest.approx(1.5)
+    # spot: the spot rates, referral counted
+    spot = fees.FeeModel.of(WALLET_LINES[1], spot=True)
+    assert spot.referral and spot.rate(False) == pytest.approx(0.000672)
+    # a maker rebate is a negative fee
+    assert fees.FeeModel.of({"fee_rates": [0.000192, -0.00003, 0, 0]}).fee(1_000_000.0, True) == pytest.approx(-30.0)

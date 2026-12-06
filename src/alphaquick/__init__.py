@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os
 
-__version__ = "0.3.4"
+__version__ = "0.3.5"
 
 from ._container import FormatError, TruncatedFileError, iter_blocks, iter_raw_records
 from ._time import (
@@ -40,14 +40,14 @@ from ._time import (
     to_float,
     unix_ns_to_datetime,
 )
-from . import l2, names, orderlog, samples, wallets
+from . import fees, l2, names, orderlog, samples, wallets
 from .l2 import DepthUpdate, Gap, L2Book, read_continuity, read_l2
 from .orderlog import OrderBook, Replay, read_orderlog
 
 __all__ = [
     "__version__", "FormatError", "TruncatedFileError", "iter_blocks", "iter_raw_records",
     "SCALE", "TICKS_AT_UNIX_EPOCH", "datetime_to_ticks", "ticks_to_datetime", "ticks_to_unix_ns",
-    "to_float", "unix_ns_to_datetime", "l2", "names", "orderlog", "samples", "wallets",
+    "to_float", "unix_ns_to_datetime", "fees", "l2", "names", "orderlog", "samples", "wallets",
     "DepthUpdate", "Gap", "L2Book", "read_continuity", "read_l2", "OrderBook", "Replay", "read_orderlog", "detect",
 ]
 

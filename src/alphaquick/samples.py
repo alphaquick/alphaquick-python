@@ -70,6 +70,10 @@ SAMPLES: dict[str, Sample] = {s.name: s for s in (
     Sample("orderlog-btc", f"{_OL}/PERPS/BTC_HLC_20261124.bin.lz4", "BTC_HLC_20261124.bin.lz4",
            3_211_199_596, "3368fd38212bda60c5a1a39aad17b04e4d8e78ac030c874374857df78cbbb41a",
            "Order log: BTC perpetual, 24 November 2026, whole day, with the 00:00 positions (3.2 GB)"),
+    Sample("orderlog-wallets", f"{_OL}/WALLETS_HLC_20261124.jsonl.lz4", "WALLETS_HLC_20261124.jsonl.lz4",
+           7_435_377, "ae967afa2b08bfa2d35b346a6bcbbf8df4efb3ba05694c1a6551c2fea32a3219",
+           "Order log: the wallet file of 24 November 2026, cut to the 53,004 accounts of the four order-log "
+           "samples of that day (their fee rates, referrers and balances at 00:00)"),
     Sample("l2-btc-hyperliquid", f"{_L2}/BTC_HYPERLIQUID_20261127.bin.lz4", "BTC_HYPERLIQUID_20261127.bin.lz4",
            11_290_305, "ea5d504bec1e4e96dd01f8e81e20dae0c13d310e764ff6fb2868b76dc4e66679",
            "L2: Hyperliquid BTC perpetual, depth and trades, 27 November 2026, whole day"),

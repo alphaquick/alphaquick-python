@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.5 (2026-12-06)
+
+- **Trading fees from the wallet file.** `alphaquick.fees`: `FeeModel.of(wallet)`
+  takes an account's own rates from its line of the day's wallet file (the base
+  schedule when it has none), its 4% referral discount, and a HIP-3 market's
+  multiplier (`hip3_multiplier=0.2` for a market in growth mode, as xyz:CL was);
+  `model.fee(notional, maker)` is what a fill cost. The rules were checked
+  against the fees Hyperliquid reported for the same fills of 24 November 2026
+  (BTC, xyz:CL, PURR/USDC). Builder fees and funding are not in the order log.
+- **A free wallet file.** `samples.fetch("orderlog-wallets")`: the wallet file of
+  24 November 2026 cut to the 53,004 accounts of that day's four order-log
+  samples (7.4 MB).
+
 ## 0.3.4 (2026-12-01)
 
 Files that are not what they are taken for are refused with a reason instead
