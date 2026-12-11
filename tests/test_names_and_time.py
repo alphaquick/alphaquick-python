@@ -21,6 +21,14 @@ def test_l2_names_split_the_venue_from_the_end():
         "ETHBTC_BINANCE_BBO_SPOT_20261101.bin.lz4": ("ETHBTC", "BINANCE_BBO_SPOT"),
         "SOLUSDT_BINANCE_USDM_20261101.bin.lz4": ("SOLUSDT", "BINANCE_USDM"),
         "BTC_HYPERLIQUID_bbo_20261101.bin.lz4": ("BTC", "HYPERLIQUID_bbo"),  # not a published code; read all the same
+        "BTC-PERPETUAL_DERIBIT_20261101.bin.lz4": ("BTC-PERPETUAL", "DERIBIT"),
+        "AAPL_USDC-PERPETUAL_DERIBIT_20261101.bin.lz4": ("AAPL_USDC-PERPETUAL", "DERIBIT"),
+        # L2 Options: the venue code has an underscore, and so do Deribit's USDC contracts
+        "BTC-25DEC26-100000-C_DERIBIT_OPTIONS_20261101.bin.lz4": ("BTC-25DEC26-100000-C", "DERIBIT_OPTIONS"),
+        "AVAX_USDC-10DEC26-5d2-C_DERIBIT_OPTIONS_20261101.bin.lz4": ("AVAX_USDC-10DEC26-5d2-C", "DERIBIT_OPTIONS"),
+        "BTC-10DEC26-38000-C-USDT_BYBIT_OPTIONS_20261101.bin.lz4": ("BTC-10DEC26-38000-C-USDT", "BYBIT_OPTIONS"),
+        "BNB-261208-365-C_BINANCE_OPTIONS_20261101.bin.lz4": ("BNB-261208-365-C", "BINANCE_OPTIONS"),
+        "BTC-USD-261208-30000-C_OKX_OPTIONS_20261101.bin.lz4": ("BTC-USD-261208-30000-C", "OKX_OPTIONS"),
         "ABC_NEWVENUE_20261101.bin.lz4": ("ABC", "NEWVENUE"),
     }
     for name, (symbol, venue) in cases.items():
@@ -28,6 +36,8 @@ def test_l2_names_split_the_venue_from_the_end():
         assert (parsed.symbol, parsed.venue, parsed.day, parsed.continuity) == (symbol, venue, "20261101", False), name
     side = names.parse_l2_name("BTC_HYPERLIQUID_20261101.continuity.jsonl")
     assert side.continuity and side.venue == "HYPERLIQUID"
+    side = names.parse_l2_name("ETH-26DEC26-4000-P_DERIBIT_OPTIONS_20261208.continuity.jsonl")
+    assert (side.symbol, side.venue, side.continuity) == ("ETH-26DEC26-4000-P", "DERIBIT_OPTIONS", True)
     side = names.parse_l2_name("xyz_TSLA_HYPERLIQUID_BBO_20261126.continuity.jsonl")
     assert (side.symbol, side.venue, side.continuity) == ("xyz_TSLA", "HYPERLIQUID_BBO", True)
     assert names.parse_l2_name("BTC_HLC_20261101.bin.lz4") is None
