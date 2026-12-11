@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Options and Deribit file names.** `names.parse_l2_name` and
+  `split_l2_stem` know the venue codes of the L2 Options dataset
+  (`DERIBIT_OPTIONS`, `BINANCE_OPTIONS`, `BYBIT_OPTIONS`, `OKX_OPTIONS`) and
+  `DERIBIT`. Before, `BTC-25DEC26-100000-C_DERIBIT_OPTIONS_20261208.bin.lz4`
+  read as the instrument `BTC-25DEC26-100000-C_DERIBIT` on a venue `OPTIONS`.
+
 ## 0.3.5 (2026-12-06)
 
 - **Trading fees from the wallet file.** `alphaquick.fees`: `FeeModel.of(wallet)`

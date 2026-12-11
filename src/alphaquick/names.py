@@ -43,14 +43,16 @@ import re
 from typing import NamedTuple, Optional
 
 #: L2 venue codes, longest first (a venue not listed yet is still read, with
-#: the last part of the name as its code). ``HYPERLIQUID_bbo`` is not a
+#: the last part of the name as its code), the options venues of the L2
+#: Options dataset (``*_OPTIONS``) included. ``HYPERLIQUID_bbo`` is not a
 #: published code (the venue is ``HYPERLIQUID_BBO``); it is read for files
 #: named so by hand.
 L2_VENUES = tuple(sorted((
     "BINANCE_BBO_COINM", "BINANCE_BBO_USDM", "BINANCE_BBO_SPOT",
+    "DERIBIT_OPTIONS", "BINANCE_OPTIONS", "BYBIT_OPTIONS", "OKX_OPTIONS",
     "BYBIT_INVERSE", "BINANCE_USDM", "BINANCE_COINM", "BINANCE_SPOT", "BINANCE_HFT",
     "HYPERLIQUID_NODE", "HYPERLIQUID_BBO", "HYPERLIQUID_bbo", "HYPERLIQUID", "BINANCE", "BITHUMB", "LIGHTER", "ASTER",
-    "BYBIT", "UPBIT", "DYDX", "OKX",
+    "BYBIT", "UPBIT", "DERIBIT", "DYDX", "OKX",
 ), key=len, reverse=True))
 
 _L2_FILE = re.compile(r"^(.+)_([0-9]{8})\.(bin\.lz4|continuity\.jsonl)$")
