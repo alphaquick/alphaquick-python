@@ -287,12 +287,13 @@ def test_outcome_book_frame_and_cli_queues(tmp_path, capsys):
     ))
     replay = aq.Replay(path).run()
     book = frames.book_frame(replay.book, replay.accounts)
-    assert book[["oid", "queue", "second_side"]].values.tolist() == [[1, 0, False], [3, 1, False], [2, 0, True], [4, 0, False]]
+    # One queue per price across both books: the No sell (placed after 1) is ahead of the Yes buys.
+    assert book[["oid", "queue", "second_side"]].values.tolist() == [[2, 0, True], [1, 1, False], [3, 2, False], [4, 0, False]]
     assert cli.main(["book", str(path), "--queue", "5"]) == 0
     out = capsys.readouterr().out
-    assert "queue at the best bid 0.6 (Yes's book), front first:" in out
-    assert "queue at the best bid 0.6 (No's book), front first:" in out
-    assert "(No's book)" not in out.split("queue at the best ask")[1]  # no empty queue listed
+    bid = out.split("queue at the best bid 0.6, front first:")[1].split("queue at the best ask")[0]
+    assert bid.index("sell No 0.4") < bid.index("buy Yes 0.6")
+    assert bid.count("buy Yes 0.6") == 2 and "queue at the best ask 0.61, front first:" in out
     assert cli.main(["info", str(path)]) == 0
     assert "Order log: Fed decision — No change (outcome)" in capsys.readouterr().out
 

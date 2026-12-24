@@ -267,18 +267,19 @@ def positions_frame(replay: orderlog.Replay, mark: Optional[int] = None, *, exac
 def book_frame(book: orderlog.OrderBook, accounts: Optional[dict[int, str]] = None, *, exact: bool = False) -> "pd.DataFrame":
     """Every resting order of an order-level book: ``side, price, queue, size, account, oid``.
 
-    ``queue`` is the place in its price's queue, 0 at the front. For a HIP-4
-    outcome book (``book.outcome``) each price has one queue per side book;
-    a ``second_side`` column says which, and ``queue`` counts within it.
+    ``queue`` is the place in its price's queue, 0 at the front. In a HIP-4
+    outcome book (``book.outcome``) both side books share each price's queue,
+    the orders placed as sells ahead of those placed as buys (see
+    :meth:`~alphaquick.orderlog.OrderBook.queue`); a ``second_side`` column
+    says which book an order rests on.
     """
-    books = (False, True) if book.outcome else (False,)
     rows = []
     for side in (orderlog.BID, orderlog.ASK):
         for price, _total, _count in book.depth(side, None):
-            for second in books:
-                for place, order in enumerate(book.queue(side, price, second)):
-                    account = accounts.get(order.user_id, "?") if accounts else order.user_id
-                    rows.append(("bid" if side == orderlog.BID else "ask", price, place, order.size, account, order.oid, second))
+            for place, order in enumerate(book.queue(side, price)):
+                account = accounts.get(order.user_id, "?") if accounts else order.user_id
+                second = bool(order.flags & orderlog.ORDER_SECOND_SIDE)
+                rows.append(("bid" if side == orderlog.BID else "ask", price, place, order.size, account, order.oid, second))
     frame = _frame(rows, ["side", "price", "queue", "size", "account", "oid", "second_side"], ("price", "size"), exact,
                    time_ticks=False)
     return frame if book.outcome else frame.drop(columns=["second_side"])

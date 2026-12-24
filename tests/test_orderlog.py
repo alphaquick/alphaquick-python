@@ -339,9 +339,10 @@ def test_system_prints():
     assert ol.TRADE_DIRECTION_MASK == 3 << ol.TRADE_DIRECTION_SHIFT
 
 
-def test_outcome_files_keep_one_queue_per_side_book():
+def test_outcome_queue_puts_sells_ahead_of_buys():
     # At the same price in first-side terms: a Yes buy at 0.60, then a No sell at
     # 0.40 (shown as a bid at 0.60 on the second book), then another Yes buy.
+    # The exchange's priority is price-side-time: the sell is ahead of both buys.
     data = io.BytesIO(container(
         meta("HIP4:3600", flags=ol.META_OUTCOME) + outcome(OUTCOME_TEXT) + user(1, 1) + user(2, 2),
         block(1, B1)
@@ -351,20 +352,29 @@ def test_outcome_files_keep_one_queue_per_side_book():
     ))
     replay = aq.Replay(data).run()
     book = replay.book
+    px = 60 * P // 100
     assert book.outcome
-    assert book.queue_position(2) == (0, 0)  # first on its own book, whatever rests on the other
-    assert book.queue_position(3) == (1, 5 * P)  # behind 1 only
-    assert [o.oid for o in book.queue(BID, 60 * P // 100)] == [1, 3]
-    assert [o.oid for o in book.queue(BID, 60 * P // 100, second_side=True)] == [2]
-    assert book.depth(BID) == [(60 * P // 100, 13 * P, 3)]  # the level adds up both books
-    book.remove(1)
-    assert book.queue_position(3) == (0, 0)
-    # Turning the split off (or on) re-keys the orders in their arrival order.
+    assert book.queue_position(2) == (0, 0)  # the sell is at the front, though placed after 1
+    assert book.queue_position(1) == (1, 7 * P)
+    assert book.queue_position(3) == (2, 12 * P)
+    assert [o.oid for o in book.queue(BID, px)] == [2, 1, 3]
+    assert [o.oid for o in book.queue(BID, px, second_side=False)] == [1, 3]
+    assert [o.oid for o in book.queue(BID, px, second_side=True)] == [2]
+    assert book.depth(BID) == [(px, 13 * P, 3)]  # the level adds up both books
+    book.remove(2)
+    assert book.queue_position(3) == (1, 5 * P)
+    # At an ask the first side's sells are ahead of the second side's buys.
+    ask = 61 * P // 100
+    book.insert(5, ol.ASK, ask, 2 * P, 2, SECOND)  # a No buy at 0.39
+    book.insert(6, ol.ASK, ask, 3 * P, 1)  # a Yes sell at 0.61, placed later
+    assert [o.oid for o in book.queue(ol.ASK, ask)] == [6, 5]
+    assert book.queue_position(5) == (1, 3 * P)
+    # Turning the outcome rule off (or on) re-keys the orders in their arrival order.
     book.outcome = False
-    assert [o.oid for o in book.queue(BID, 60 * P // 100)] == [2, 3] and book.queue(BID, 60 * P // 100, True) == []
-    assert book.queue_position(3) == (1, 7 * P)
+    assert [o.oid for o in book.queue(ol.ASK, ask)] == [5, 6] and book.queue(BID, px, True) == []
+    assert book.queue_position(6) == (1, 2 * P)
     book.outcome = True
-    assert book.queue_position(3) == (0, 0) and book.depth(BID) == [(60 * P // 100, 8 * P, 2)]
+    assert book.queue_position(6) == (0, 0) and book.depth(BID) == [(px, 6 * P, 2)]
     # Outside outcome files there is one queue, as before.
     assert not aq.Replay(capture()).run().book.outcome
 

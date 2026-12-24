@@ -18,7 +18,7 @@ a file without writing code.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.5"
+pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.6"
 alphaquick --version
 ```
 
@@ -233,9 +233,10 @@ outcome actions. Its counter-order was never in a book. Exchange candles do
 not count these trades, so leave them out of volume and price statistics
 when you compare with candles.
 
-Queue order is the order of placement. It is exact except among orders at one
-price placed less than 400 ms apart: there the exchange sorts post-only
-orders by the priority fee their senders paid, which is not in the data.
+Queue order is the order of placement (in a HIP-4 outcome market, sells
+first: see below). It is exact except among orders at one price placed less
+than 400 ms apart: there the exchange sorts post-only orders by the priority
+fee their senders paid, which is not in the data.
 Prices, sizes and which orders rest are exact.
 
 Order types 6 to 8 are `ol.OrderType.TRAILING_STOP_MARKET`,
@@ -329,12 +330,15 @@ one), `FIRST_BOOK` or `SECOND_BOOK` (tokens changed hands on one book), or
 result (`replay.meta.coin` is `HIP4:<outcome id>`). Positions in a trade
 (`maker_position`, `taker_position`) are in the token of each order's own book.
 
-Queue order is meaningful only within one side's book: at the same price in
-the first side's terms, an order of one book is never ahead of an order of
-the other. The replay's book keeps one queue per book at each price:
-`book.queue(side, price)` is the first side's and
-`book.queue(side, price, second_side=True)` the second's, and
-`book.queue_position(oid)` counts only the order's own book.
+At one price in the first side's terms both books rest together, and the
+exchange's queue order is price-side-time: the orders placed as sells are
+ahead of the orders placed as buys, each group in the order of placement
+(HIP-4: "the resting sell orders are sorted before all resting buy dual
+orders"). At a bid that puts the second side's sells before the first side's
+buys; at an ask, the first side's sells before the second side's buys.
+`book.queue(side, price)` lists that queue (`second_side=True` or `False`
+keeps one book's orders) and `book.queue_position(oid)` counts every order
+ahead in it, of both books.
 
 Outcome files are in the `HIP4/` folder of each day, named by the market's
 title and outcome id (see below).
