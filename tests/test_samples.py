@@ -99,21 +99,48 @@ def test_hip4_outcome_market_with_both_books():
     assert aq.names.parse_orderlog_name(path) == ("HIP4:1481", "outcome", "20261124")
     assert len(ol.Replay(path).run(until=0).book) == 102  # before the day: the day-start book
     replay = ol.Replay(path)
-    places: collections.Counter = collections.Counter()
+    records = list(replay._records())
+    # Orders the exchange removed in a block without filling them (self-trade
+    # prevention, cancels): a taker's sweep may pass them.
+    removed = collections.defaultdict(set)
+    for record in records:
+        if type(record) is ol.Order and record.status in ol.REMOVING_STATUSES and record.status != ol.Status.FILLED:
+            removed[record.time].add(record.oid)
+    sweeps: collections.Counter = collections.Counter()
     counts: collections.Counter = collections.Counter()
     kinds: collections.Counter = collections.Counter()
-    for record in replay._records():  # look at the book before each trade
-        kind = type(record).__name__
-        counts[kind] += 1
-        if kind == "Trade" and not record.is_system_print and record.flags & ol.TRADE_MAKER_OID:
-            place = replay.book.queue_position(record.maker_oid)
-            places["missing" if place is None else "front" if place[0] == 0 else "behind"] += 1
-        replay._step(record)
-        if kind == "Trade":
-            kinds[replay.last_trade_kind.name] += 1
+    reported = None
+    i = 0
+    while i < len(records):  # look at the book before each taker order's fills
+        record = records[i]
+        group = [record]
+        if type(record) is ol.Trade and not record.is_system_print and record.flags & ol.TRADE_MAKER_OID:
+            while (i + len(group) < len(records) and type(records[i + len(group)]) is ol.Trade
+                   and records[i + len(group)].taker_oid == record.taker_oid and records[i + len(group)].time == record.time):
+                group.append(records[i + len(group)])
+            filled = {t.maker_oid for t in group}
+            skipped = 0  # orders ahead of a filled maker that the sweep passed
+            for t in group:
+                maker = replay.book.orders[t.maker_oid]
+                for other in replay.book.queue(maker.side, maker.price):
+                    if other is maker:
+                        break
+                    skipped += (other.oid not in filled and other.size > 0 and other.oid not in removed[record.time]
+                                and other.oid < record.taker_oid)  # placed later in the block than the taker: not there yet
+            sweeps["front" if skipped == 0 else "behind"] += 1
+            if reported is None:  # the day's first trade: buys of No at 0.86824 against the 0.13176 bid
+                reported = (replay.book.queue_position(614494184900), replay.book.queue_position(614491683517))
+        for r in group:
+            counts[type(r).__name__] += 1
+            replay._step(r)
+            if type(r) is ol.Trade:
+                kinds[replay.last_trade_kind.name] += 1
+        i += len(group)
     assert (counts["SnapOrder"], counts["Block"], counts["Order"], counts["Trade"]) == (102, 15_106, 22_462, 1_748)
     assert kinds == {"FIRST_BOOK": 127, "SECOND_BOOK": 209, "MINT": 669, "MERGE": 733, "SYSTEM": 10}
-    assert places == EXPECTED_PLACES  # makers at the front of their own book's queue
+    assert sweeps == EXPECTED_SWEEPS  # the filled makers are the front of the exchange's queue
+    # The No sell filled first is at the front; the Yes buy placed before it is behind all three No sells.
+    assert reported == ((0, 0), (3, 637 * 100_000_000))
     assert len(replay.accounts) == 84
     meta, info = replay.meta, replay.outcome
     assert (meta.coin, meta.dex, meta.asset, meta.is_outcome) == ("HIP4:1481", ol.DEX_SPOT, 65535, True)
@@ -184,7 +211,7 @@ def test_l2_whole_day_with_its_gaps():
     assert lines[0]["kind"] == "seed" and lines[0]["reason"] in ("day_roll", "snapshot")
 
 
-EXPECTED_PLACES = {"front": 1_728, "behind": 10}  # behind: orders placed in the same block
+EXPECTED_SWEEPS = {"front": 1_358}  # every sweep took the front of the queue at its price
 EXPECTED_L2 = (410_373, 405_040)
 
 

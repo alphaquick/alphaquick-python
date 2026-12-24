@@ -662,11 +662,15 @@ class OrderBook:
     not in the data, so a later order can be ahead of an earlier one. Outcome
     markets allow no priority fees.
 
-    ``outcome=True`` (set by :class:`Replay` for a HIP-4 outcome file) keeps a
-    separate queue for each side's book at every price: in such a file both
-    books are written in the first side's terms, and an order of one book is
-    never ahead of an order of the other. The price levels (:attr:`bids`,
-    :attr:`asks`, :meth:`depth`) add up both books.
+    ``outcome=True`` (set by :class:`Replay` for a HIP-4 outcome file) is for
+    a book that holds both side books of an outcome market, written in the
+    first side's terms. At one price the exchange's queue order is
+    price-side-time: the orders placed as sells are ahead of the orders placed
+    as buys, each group in placement order. At a bid that is the second side's
+    sells, then the first side's buys; at an ask the first side's sells, then
+    the second side's buys. :meth:`queue` and :meth:`queue_position` follow
+    that order. The price levels (:attr:`bids`, :attr:`asks`, :meth:`depth`)
+    add up both books.
     """
 
     def __init__(self, *, outcome: bool = False) -> None:
@@ -685,7 +689,7 @@ class OrderBook:
 
     @property
     def outcome(self) -> bool:
-        """True when each price keeps one queue per side book (HIP-4 outcome files)."""
+        """True for a book of both side books of an outcome market (HIP-4 outcome files)."""
         return bool(self._book_bit)
 
     @outcome.setter
@@ -700,6 +704,12 @@ class OrderBook:
 
     def _key(self, side: int, price: int, flags: int) -> tuple[int, int, int]:
         return side, price, flags & self._book_bit
+
+    def _books(self, side: int) -> tuple[int, ...]:
+        """The book bits of a price's queue, front first: the book whose orders were placed as sells."""
+        if not self._book_bit:
+            return (0,)
+        return (ORDER_SECOND_SIDE, 0) if side == BID else (0, ORDER_SECOND_SIDE)
 
     # -- changes -----------------------------------------------------------
 
@@ -799,13 +809,17 @@ class OrderBook:
         bid, ask = self.bids.best(), self.asks.best()
         return None if bid is None or ask is None else (bid + ask) // 2
 
-    def queue(self, side: int, price: int, second_side: bool = False) -> list[RestingOrder]:
+    def queue(self, side: int, price: int, second_side: Optional[bool] = None) -> list[RestingOrder]:
         """The orders resting at a price, front of the queue first.
 
-        In an outcome book (:attr:`outcome`) each price has one queue per side
-        book: this is the first side's, or with ``second_side=True`` the
-        second side's (orders with ``ORDER_SECOND_SIDE``). Elsewhere there is
-        one queue, and ``second_side=True`` gives an empty list.
+        In an outcome book (:attr:`outcome`) both side books rest at a price
+        and the exchange's order is price-side-time: the orders placed as sells
+        first, then the orders placed as buys, each in placement order. At a
+        bid that is the second side's sells (``ORDER_SECOND_SIDE``), then the
+        first side's buys; at an ask the first side's sells, then the second
+        side's buys. ``second_side=True`` or ``False`` keeps only that book's
+        orders, in the same order. Elsewhere there is one book, and
+        ``second_side=True`` gives an empty list.
 
         An order filled down to zero is still listed (size 0) until the event
         that removes it, later in the same block. Among orders placed less
@@ -814,26 +828,33 @@ class OrderBook:
         """
         if second_side and not self._book_bit:
             return []
-        return list(self._queues.get((side, price, ORDER_SECOND_SIDE if second_side else 0), {}).values())
+        orders: list[RestingOrder] = []
+        for bit in self._books(side):
+            if second_side is None or bool(bit) == second_side:
+                orders.extend(self._queues.get((side, price, bit), {}).values())
+        return orders
 
     def queue_position(self, oid: int) -> Optional[tuple[int, int]]:
         """``(orders_ahead, size_ahead)`` of a resting order in its price's queue, or None.
 
-        In an outcome book only the orders of the same side book count. Orders
-        placed less than 400 ms before this one may in fact be behind it, and
-        those placed less than 400 ms after it ahead (priority fees, which the
-        data does not show).
+        In an outcome book the orders of both side books count, in the
+        exchange's order (see :meth:`queue`): an order placed as a buy has
+        every order placed as a sell at its price ahead of it. Orders placed
+        less than 400 ms before this one may in fact be behind it, and those
+        placed less than 400 ms after it ahead (priority fees, which the data
+        does not show; outcome markets have none).
         """
         order = self.orders.get(oid)
         if order is None:
             return None
         ahead = size = 0
-        for other in self._queues[(order.side, order.price, order.flags & self._book_bit)].values():
-            if other is order:
-                return ahead, size
-            if other.size > 0:  # an order filled to zero is about to be removed
-                ahead += 1
-                size += other.size
+        for bit in self._books(order.side):
+            for other in self._queues.get((order.side, order.price, bit), {}).values():
+                if other is order:
+                    return ahead, size
+                if other.size > 0:  # an order filled to zero is about to be removed
+                    ahead += 1
+                    size += other.size
         raise AssertionError("an order is missing from its queue")  # pragma: no cover
 
     def depth(self, side: int, levels: Optional[int] = 10) -> list[tuple[int, int, int]]:
@@ -987,8 +1008,9 @@ class Replay:
     book before the trade changed it). Records are applied in file order,
     which is the order the format requires.
 
-    For an outcome file the book keeps one queue per side book at each price
-    (``OrderBook(outcome=True)``, set from the META record).
+    For an outcome file the book holds both side books, with the exchange's
+    queue order at each price (``OrderBook(outcome=True)``, set from the META
+    record).
 
     In a perpetual market's file (``PERPS``, ``HIP3``: META ``dex`` not 254)
     the replay also follows every account's position (:attr:`positions`): it
@@ -1119,7 +1141,7 @@ class Replay:
         elif kind is Meta:
             self.meta = record  # type: ignore[assignment]
             self._outcome_file = record.is_outcome  # type: ignore[union-attr]
-            self.book.outcome = self._outcome_file  # one queue per side book in an outcome file
+            self.book.outcome = self._outcome_file  # both side books, sells placed ahead of buys
             self.tracks_positions = record.dex != DEX_SPOT and not self._outcome_file  # type: ignore[union-attr]
         elif kind is Outcome:
             self.outcome = record.info()  # type: ignore[union-attr]

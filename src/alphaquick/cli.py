@@ -301,17 +301,14 @@ def cmd_book(args: argparse.Namespace) -> int:
         for side, best in ((orderlog.BID, book.best_bid()), (orderlog.ASK, book.best_ask())):
             if best is None:
                 continue
-            for second in ((False, True) if book.outcome else (False,)):
-                queue = book.queue(side, best, second)
-                if book.outcome and not queue:
-                    continue
-                which = ""
-                if book.outcome:  # one queue per side book in an outcome file
-                    labels = outcome.sides if outcome is not None else ("the first side", "the second side")
-                    which = f" ({labels[1] if second else labels[0]}'s book)"
-                print(f"\nqueue at the best {'bid' if side == orderlog.BID else 'ask'} {_px(best)}{which}, front first:")
-                for place, order in enumerate(queue[: args.queue], 1):
-                    print(f"  {place:>3}. {_sz(order.size):>14}  {replay.address(order.user_id)}  oid {order.oid}")
+            print(f"\nqueue at the best {'bid' if side == orderlog.BID else 'ask'} {_px(best)}, front first:")
+            labels = outcome.sides if outcome is not None else ("first side", "second side")
+            for place, order in enumerate(book.queue(side, best)[: args.queue], 1):
+                placed = ""
+                if book.outcome:  # both books, the orders placed as sells first
+                    second, as_side, as_price = orderlog.as_placed(order.side, order.price, order.flags)
+                    placed = f"  {'sell' if as_side == orderlog.ASK else 'buy'} {labels[1] if second else labels[0]} {_px(as_price)}"
+                print(f"  {place:>3}. {_sz(order.size):>14}{placed}  {replay.address(order.user_id)}  oid {order.oid}")
     return _truncated(truncated)
 
 
