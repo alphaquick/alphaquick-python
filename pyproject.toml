@@ -5,20 +5,34 @@ build-backend = "hatchling.build"
 [project]
 name = "alphaquick"
 version = "0.3.6"
-description = "Read AlphaQuick market data files: L2 depth & trades, and the Hyperliquid order log (L3)."
+description = "Read AlphaQuick historical market data files: L2 order book depth and trades from Binance, Bybit, OKX, Deribit, Hyperliquid and others, and the Hyperliquid order log (L3) with accounts."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "AlphaQuick" }]
-keywords = ["market data", "order book", "hyperliquid", "order log", "l2", "l3", "tick data", "lz4"]
+keywords = [
+  "market data", "historical data", "order book", "limit order book", "order log", "l2", "l3",
+  "tick data", "trades", "options", "lz4", "pandas", "parquet",
+  "binance", "bybit", "okx", "deribit", "hyperliquid", "lighter", "aster", "upbit", "bithumb", "dydx",
+]
 classifiers = [
   "Development Status :: 4 - Beta",
+  "Environment :: Console",
   "Intended Audience :: Developers",
   "Intended Audience :: Financial and Insurance Industry",
+  "Intended Audience :: Science/Research",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Office/Business :: Financial :: Investment",
+  "Topic :: Scientific/Engineering :: Information Analysis",
+  "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = ["lz4>=4.0"]
 
@@ -32,8 +46,10 @@ alphaquick = "alphaquick.cli:main"
 [project.urls]
 Homepage = "https://alphaquick.io"
 Documentation = "https://docs.alphaquick.io/data/libraries"
+Datasets = "https://alphaquick.io/datasets"
 Source = "https://github.com/alphaquick/alphaquick-python"
 Issues = "https://github.com/alphaquick/alphaquick-python/issues"
+Changelog = "https://github.com/alphaquick/alphaquick-python/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/alphaquick"]
