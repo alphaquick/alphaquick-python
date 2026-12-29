@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "alphaquick"
-version = "0.3.6"
+version = "0.3.7"
 description = "Read AlphaQuick historical market data files: L2 order book depth and trades from Binance, Bybit, OKX, Deribit, Hyperliquid and others, and the Hyperliquid order log (L3) with accounts."
 readme = "README.md"
 license = "MIT"

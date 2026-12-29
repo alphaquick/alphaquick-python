@@ -14,6 +14,7 @@ def test_l2_names_split_the_venue_from_the_end():
         "BTC_HYPERLIQUID_20261101.bin.lz4": ("BTC", "HYPERLIQUID"),
         "BTC_HYPERLIQUID_BBO_20261101.bin.lz4": ("BTC", "HYPERLIQUID_BBO"),
         "xyz_TSLA_HYPERLIQUID_BBO_20261101.bin.lz4": ("xyz_TSLA", "HYPERLIQUID_BBO"),
+        "HYPE_USDC_HYPERLIQUID_SPOT_20261101.bin.lz4": ("HYPE_USDC", "HYPERLIQUID_SPOT"),  # Hyperliquid L2 History, spot
         "xyz_TSLA_HYPERLIQUID_20261101.bin.lz4": ("xyz_TSLA", "HYPERLIQUID"),
         "KRW-BTC_UPBIT_20261101.bin.lz4": ("KRW-BTC", "UPBIT"),
         "SOLUSDT_BINANCE_BBO_USDM_20261101.bin.lz4": ("SOLUSDT", "BINANCE_BBO_USDM"),

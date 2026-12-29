@@ -8,19 +8,34 @@ Records (all little-endian, after the 12-byte header ``kind, size, time``):
   aggressor 1 buy, 2 sell).
 
 ``volume`` of a depth update is the new size at the level, not a change; 0
-removes the level. Order-log files carry the same day as an aggregated L2 view
-in these two record kinds, so :func:`read_l2` reads them too.
+removes the level. Every market file of the order log carries the same day as
+an aggregated L2 view in these two record kinds, so :func:`read_l2` reads it
+too. The trades of that view include the system prints (settlements,
+liquidations by the exchange and the like: see :mod:`alphaquick.orderlog`)
+without a mark; read the order-level records to tell them apart.
 
-Prices and sizes are integers x10**8. Files up to 2026-11-25 (the earlier
-recorder) hold them to 6 decimal places only; later files keep the venue's
-digits.
+Prices and sizes are integers x10**8. AlphaQuick's own recordings up to
+2026-11-25 (the earlier recorder) hold them to 6 decimal places only; later
+files, and every file of Hyperliquid L2 History, keep the venue's digits.
 
-Continuity: next to each file, ``<name>.continuity.jsonl`` holds one JSON line
-for each fresh start of the book (``seed``) and each break in the venue's feed
-(``gap``). After a gap no depth is written for the instrument until the next
-seed, a transaction that starts with the CLEAR flag; trades go on. Pass
-``continuity`` to :func:`read_l2` to get each gap as a :class:`Gap` event, and
-check ``book.consistent and book.known`` before trusting an :class:`L2Book`.
+Continuity: next to a file that holds a book, ``<name>.continuity.jsonl`` holds
+one JSON line for each fresh start of the book (``seed``) and each break in
+the venue's feed (``gap``). After a gap no depth is written for the instrument
+until the next seed, a transaction that starts with the CLEAR flag; trades go
+on. Pass ``continuity`` to :func:`read_l2` to get each gap as a :class:`Gap`
+event, and check ``book.consistent and book.known`` before trusting an
+:class:`L2Book`.
+
+Not every file has a continuity file, and not every loss is marked. A file of
+trades alone has none (the HIP-3 and spot files of Hyperliquid L2 History, for
+example), nor have AlphaQuick's own recordings of days before 2026-07-31,
+whose files hold no CLEAR either: their book starts empty and fills as levels
+change. AlphaQuick's own recordings mark gaps from 2026-11-26: earlier files
+have seed lines only, even where data is missing, so ``book.known`` stays True
+in them. A recorder that stopped without
+closing its files leaves no gap line: a ``snapshot`` seed after the first line
+of a file can mean a restart, with the book unknown from the last record
+before it.
 
 See https://docs.alphaquick.io/data/l2-depth-trades#format-of-binlz4
 """
@@ -110,14 +125,22 @@ class Gap(NamedTuple):
 
     ``time`` is when the recorder noticed the break (its clock, while records
     mostly carry the venue's time), so the event's place among the trades
-    around it is approximate. It always comes before the CLEAR update that
-    ends the gap.
+    around it is approximate. In Hyperliquid L2 History it is the time of the
+    last book message, of any coin, before the break, which can be the very
+    time of the file's last depth update before it. The event always comes
+    after that update and before the CLEAR update that ends the gap.
     """
 
     time: int  #: 100 ns ticks since 0001-01-01 UTC
-    #: why: ``disconnect``, ``sequence``, ``crossed``, ``unparsable`` or
-    #: ``server_gap`` in files from 2026-11-26; ``sequence_jump``,
-    #: ``epoch_change``, ``server_gap`` and others in earlier node-venue files
+    #: why. In AlphaQuick's own recordings from 2026-11-26: ``disconnect``,
+    #: ``sequence``, ``unparsable``, ``shutdown`` (the recorder was stopped
+    #: for an update) and, from 2026-12-09, ``delisted`` (the venue no longer
+    #: lists the instrument, an expired option for example: no data was
+    #: lost). In Hyperliquid L2 History: ``aws_recording_gap`` (a break in
+    #: the recording Hyperliquid publishes). ``crossed`` is a reason of the
+    #: dYdX recorder, which no published file has; ``sequence_jump``,
+    #: ``epoch_change``, ``server_gap`` and others are in the earlier
+    #: node-venue files (``HYPERLIQUID_NODE_*``, up to 2026-11-25).
     reason: str
 
     @property
@@ -139,9 +162,14 @@ def read_l2(source: Source, *, include_non_market: bool = False, continuity: Any
     ``continuity`` adds the feed's gaps as :class:`Gap` events: a path to the
     ``.continuity.jsonl`` file, its lines (as :func:`read_continuity` returns
     them), or ``"auto"`` for the file next to ``source`` when there is one.
-    A gap comes before the first record whose time is at or after it, and
-    never after the CLEAR update that ends it (nor before the seed it follows,
-    nor inside a depth transaction). The records themselves are unchanged.
+    A gap comes before the first trade whose time is at or after it, and
+    never after the CLEAR update that ends it, nor before the seed it follows,
+    nor inside a depth transaction. It never comes before another depth update
+    either: the file holds no depth between a gap and the CLEAR update that
+    ends it, so a depth update still to come was written before the gap. (A
+    gap line of the earlier node recorder, which has ``clear_ordinal``, is
+    placed by time among depth updates too.) The records themselves are
+    unchanged.
     """
     events = _read(source, include_non_market)
     lines = _continuity_lines(source, continuity)
@@ -191,9 +219,13 @@ def read_continuity(source: Union[str, "os.PathLike[str]", Any]) -> list[dict]:
     line. Any other damaged line raises :class:`alphaquick.FormatError`.
 
     The kinds: ``seed`` (a fresh book was written: ``reason`` ``snapshot``,
-    ``resync`` after a gap, or ``day_roll``; files up to 2026-11-25 also have
-    ``legacy_seed``) and ``gap`` (the feed broke: ``reason``, ``ordinal``,
-    ``exchange``, ``symbol``, ``received_at_ms``, ``written_at_ms``). Files up
+    ``resync`` after a gap, or ``day_roll``; in files up to 2026-11-25 the
+    reason is ``legacy_seed``) and ``gap`` (the feed broke: ``reason``,
+    ``ordinal``, ``exchange``, ``symbol``, ``received_at_ms``,
+    ``written_at_ms``). ``ordinal`` counts the depth transactions the
+    recorder wrote to the file (from 1 again after a recorder restart): a
+    seed's is the number of its own transaction, a gap's the number written
+    when the feed broke, so a ``resync`` seed has the next one. Files up
     to 2026-11-25 from Hyperliquid node venues (``HYPERLIQUID_NODE_*``) also
     have ``incident``, ``resume_complete``, ``no_loss`` and ``writer_failure``
     lines, and their ``gap`` lines carry ``detected_at_ms``,
@@ -278,6 +310,7 @@ class _Pending(NamedTuple):
     time: Optional[int]  # ticks, or None when the line gives no time
     reason: str
     before: int  # the gap comes before the CLEAR update with this number (1 = the file's first)
+    by_time: bool  # a line of the earlier node recorder: its place among depth updates goes by time too
 
 
 def _ms_to_ticks(value: Any) -> Optional[int]:
@@ -291,7 +324,16 @@ def _gap_schedule(lines: Iterable[dict]) -> list[_Pending]:
 
     Every seed line marks one CLEAR update in the data file, in the same
     order. A gap line of the current recorder comes before the seed that ends
-    the gap; one of the earlier recorder (it has ``clear_ordinal``) after it.
+    the gap; one of the earlier node recorder (it has ``clear_ordinal``) after
+    it.
+
+    A gap line's ``ordinal`` is the number of depth transactions written to
+    the file when the feed broke (counted from the recorder's start on the
+    file), and the ``resync`` seed's is one more: no depth update lies between
+    a gap and the seed that ends it. So every depth update read before that
+    seed was written before the gap, whatever its time says (the gap's time is
+    the recorder's clock, a record's mostly the venue's, and in Hyperliquid L2
+    History a gap can carry the very time of the last book before it).
     """
     seeds = 0
     out = []
@@ -305,8 +347,9 @@ def _gap_schedule(lines: Iterable[dict]) -> list[_Pending]:
                 time = _ms_to_ticks(line.get(key))
                 if time is not None:
                     break
-            before = seeds if "clear_ordinal" in line else seeds + 1
-            out.append(_Pending(time, str(line.get("reason") or "gap"), max(before, 1)))
+            old = "clear_ordinal" in line
+            before = seeds if old else seeds + 1
+            out.append(_Pending(time, str(line.get("reason") or "gap"), max(before, 1), old))
     return out
 
 
@@ -329,6 +372,8 @@ def _with_gaps(events: Iterator[Union[DepthUpdate, Trade]], pending: list[_Pendi
                     pass  # this CLEAR ends the gap: the gap comes before it
                 elif in_transaction or gap.time is None or gap.time > at:
                     break
+                elif depth and not gap.by_time:
+                    break  # written before the gap: no depth follows a gap until its seed
                 yield Gap(at if gap.time is None else gap.time, gap.reason)
                 i += 1
             if starts:
@@ -376,11 +421,17 @@ class L2Book:
         #: Set by :func:`replay_into` and :func:`book_at`: True when the events
         #: ran out before a depth update later than ``until``. The book is then
         #: the file's last, as of :attr:`time`, which can be well before the
-        #: moment asked (a file cut short, such as a preview).
+        #: moment asked: the book did not change again that day, or the file
+        #: is a preview or was cut short.
         self.at_end = False
 
     def apply(self, update: Union[DepthUpdate, Gap]) -> None:
-        """Apply a depth update (a :class:`Gap` goes to :meth:`apply_gap`)."""
+        """Apply a depth update (a :class:`Gap` goes to :meth:`apply_gap`).
+
+        A :class:`Trade` is not an update of the book: passing one raises
+        AttributeError. :func:`replay_into` takes every event and passes the
+        trades over.
+        """
         if type(update) is Gap:
             self.apply_gap(update)  # type: ignore[arg-type]
             return
@@ -411,6 +462,7 @@ class L2Book:
         self.known = False
 
     def clear(self) -> None:
+        """Remove every level. ``known``, ``gap`` and ``time`` stay as they are."""
         self.bids.clear()
         self.asks.clear()
 
@@ -430,6 +482,7 @@ class L2Book:
         return None if bid is None or ask is None else (bid + ask) / 2
 
     def spread(self) -> int | None:
+        """Best ask minus best bid (x10**8; negative in a crossed book), or None."""
         bid, ask = self.bids.best(), self.asks.best()
         return None if bid is None or ask is None else ask - bid
 

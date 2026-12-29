@@ -22,6 +22,7 @@ import hashlib
 import http.client
 import os
 import shutil
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -38,7 +39,7 @@ class Sample(NamedTuple):
     path: str  #: its address on alphaquick.io
     filename: str
     size: int  #: bytes
-    sha256: Optional[str]  #: pinned for the files the tests use; None to check the size only
+    sha256: Optional[str]  #: pinned for every sample; with None only the size would be checked
     description: str
 
     @property
@@ -69,7 +70,7 @@ SAMPLES: dict[str, Sample] = {s.name: s for s in (
            "Order log: xyz:CL (HIP-3 oil contract), 24 November 2026, whole day, with the 00:00 positions"),
     Sample("orderlog-btc", f"{_OL}/PERPS/BTC_HLC_20261124.bin.lz4", "BTC_HLC_20261124.bin.lz4",
            3_211_199_596, "3368fd38212bda60c5a1a39aad17b04e4d8e78ac030c874374857df78cbbb41a",
-           "Order log: BTC perpetual, 24 November 2026, whole day, with the 00:00 positions (3.2 GB)"),
+           "Order log: BTC perpetual, 24 November 2026, whole day, with the 00:00 positions"),
     Sample("orderlog-wallets", f"{_OL}/WALLETS_HLC_20261124.jsonl.lz4", "WALLETS_HLC_20261124.jsonl.lz4",
            7_435_377, "ae967afa2b08bfa2d35b346a6bcbbf8df4efb3ba05694c1a6551c2fea32a3219",
            "Order log: the wallet file of 24 November 2026, cut to the 53,004 accounts of the four order-log "
@@ -145,6 +146,7 @@ def fetch(name: str, directory: Optional[os.PathLike] = None, *, quiet: bool = T
     An L2 sample comes with its continuity file (``<name>-continuity``), which
     is fetched next to it, so that ``continuity="auto"``, :func:`alphaquick.frames.l2_quotes`
     and the command line know the gaps in the feed; ``sidecar=False`` leaves it.
+    ``quiet=False`` prints a line on standard error for each file downloaded.
     """
     try:
         sample = SAMPLES[name]
@@ -165,7 +167,8 @@ def _fetch_one(sample: Sample, folder: Path, quiet: bool) -> Path:
         return target
     folder.mkdir(parents=True, exist_ok=True)
     if not quiet:
-        print(f"downloading {sample.url} ({sample.size / 1024 ** 2:.1f} MB)")
+        # to stderr: the command line prints the path alone on stdout, for $(alphaquick samples fetch NAME)
+        print(f"downloading {sample.url} ({sample.size / 1024 ** 2:.1f} MB)", file=sys.stderr)
     request = urllib.request.Request(sample.url, headers={"User-Agent": f"alphaquick-python/{__version__}"})
     fd, tmp_name = tempfile.mkstemp(prefix=sample.filename + ".", suffix=".part", dir=folder)
     tmp = Path(tmp_name)

@@ -448,9 +448,14 @@ def test_positions_without_position_records():
     one = replay.position(1)
     assert (one.size, one.start_size, one.entry_known, one.entry_price) == (3 * P, 2 * P, False, None)
     assert replay.position_mismatches == 0
+    assert one.unrealized(100 * P) is None and one.day_pnl(100 * P, 100 * P) is None
     replay.run(until=B3)
     two = replay.position(2)
     assert two.entry_known and two.entry_price == 90 * P  # through zero: a new, known entry
+    # ... but what it closed on the way was not counted: no PnL for the day
+    assert two.unrealized(100 * P) == 5 * P and two.day_pnl(100 * P, 100 * P) is None
+    three = replay.position(3)  # flat before its first fill: everything is known
+    assert three.entry_known and three.day_pnl(90 * P, 100 * P) is not None
 
 
 def test_position_fill_is_the_exchange_rule():

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os
 
-__version__ = "0.3.6"
+__version__ = "0.3.7"
 
 from ._container import FormatError, TruncatedFileError, iter_blocks, iter_raw_records
 from ._time import (
@@ -57,7 +57,8 @@ def detect(source) -> str | None:
 
     An order-log file starts with its META record (kind 16); an L2 file with a
     depth update or a trade (kind 0 or 1); a wallet file is an LZ4 frame
-    (:mod:`alphaquick.wallets`).
+    (:mod:`alphaquick.wallets`). A wallet file is told from a path only: an
+    open stream of one raises :class:`FormatError`.
     """
     if isinstance(source, (str, os.PathLike)):
         with open(source, "rb") as f:

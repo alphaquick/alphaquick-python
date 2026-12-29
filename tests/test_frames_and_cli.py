@@ -113,7 +113,7 @@ def test_cli_to_parquet_and_errors(l2_file, orderlog_file, tmp_path, capsys):
     l2_cut.write_bytes(whole[:-5])
     assert cli.main(["info", str(l2_cut)]) == 0
     out = capsys.readouterr().out
-    assert "1 depth updates" in out and "warning: the file is cut short" in out
+    assert "1 depth update, 0 seeds" in out and "warning: the file is cut short" in out
 
 
 def test_parse_moment():
@@ -311,6 +311,44 @@ def test_record_frames_read_without_a_book_and_match_a_replay(orderlog_file, out
         expected = [(replay.block.number, replay.address(r.user_id), r.oid) for r in replay if type(r) is ol.Order]
         orders = frames.orderlog_orders(path)
         assert list(zip(orders["block"], orders["account"], orders["oid"])) == expected
+
+
+def test_cli_at_takes_an_offset_and_says_what_is_wrong(l2_file, capsys):
+    from datetime import date, datetime, timezone
+    noon = datetime(2026, 10, 23, 12, tzinfo=timezone.utc)
+    assert cli.parse_moment("12:00", date(2026, 10, 23)) == noon
+    assert cli.parse_moment("2026-10-23T12:00", None) == cli.parse_moment("2026-10-23T12:00Z", None) == noon
+    moment = cli.parse_moment("2026-10-23T13:00+01:00", None)  # an offset: the same moment, in UTC
+    assert moment == noon and moment.utcoffset().total_seconds() == 0
+    assert cli.main(["book", str(l2_file), "--at", "2026-10-23T01:00:00.000001+01:00"]) == 0
+    assert "book at 2026-10-23 00:00:00.000001 UTC" in capsys.readouterr().out
+    for wrong in ("noon", "25:00", "12:61", "2026-13-01T00:00"):
+        assert cli.main(["book", str(l2_file), "--at", wrong]) == 1
+        err = capsys.readouterr().err
+        assert f"--at {wrong!r} is not a time" in err and "isoformat" not in err
+
+
+def test_cli_tells_a_file_without_a_book_and_one_from_before_gaps_were_marked(tmp_path, capsys):
+    trades_only = tmp_path / "xyz_IBM_HYPERLIQUID_20260901.bin.lz4"
+    trades_only.write_bytes(container(l2_trade(T0, 100.5, 0.25, l2.SIDE_SELL, 1)))
+    for command in (["info", str(trades_only)], ["book", str(trades_only)]):
+        assert cli.main(command) == 0
+        out = capsys.readouterr().out
+        assert "trades only: such a file has no book and no continuity file" in out and "Download it" not in out
+    assert "0 depth updates, 0 seeds (fresh copies of the book), 1 trade\n" in (cli.main(["info", str(trades_only)]), capsys.readouterr().out)[1]
+    book = container(depth(T0, 100.0, 1.0, l2.BUY | l2.END_OF_TRANSACTION))
+    early = tmp_path / "HANA-USDT-SWAP_BYBIT_20260526.bin.lz4"  # before 31 July 2026: no continuity file exists
+    early.write_bytes(book)
+    assert cli.main(["info", str(early)]) == 0
+    out = capsys.readouterr().out
+    assert "have none before 31 July 2026" in out and "next to the file" not in out
+    legacy = tmp_path / "KRW-BTC_UPBIT_20260807.bin.lz4"  # the earlier recorder: seeds, and no gap even where data is lost
+    legacy.write_bytes(book)
+    (tmp_path / "KRW-BTC_UPBIT_20260807.continuity.jsonl").write_text(
+        '{"kind":"seed","reason":"legacy_seed","ordinal":1,"received_at_ms":1}\n')
+    assert cli.main(["info", str(legacy)]) == 0
+    out = capsys.readouterr().out
+    assert "gaps in the feed (continuity file): none marked" in out and "continuity file): 0" not in out
 
 
 def test_cli_says_when_an_l2_file_has_no_continuity_file(l2_file, capsys):

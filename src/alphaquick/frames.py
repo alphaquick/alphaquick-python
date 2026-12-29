@@ -4,6 +4,11 @@ Every frame of records has a ``time`` column of UTC timestamps (nanosecond
 resolution); :func:`book_frame` is a book at one moment and has none.
 Prices, sizes and positions are floats by default; pass ``exact=True`` to keep
 the scaled integers (x10**8) for exact sums.
+
+A nanosecond timestamp holds the years 1677 to 2262. The few files whose
+records carry a time outside them (``BITHUMB`` depth updates from 29 June to
+25 November 2026, a known issue of those files) give an unrelated date in the
+``time`` column, without an error: the readers' ``datetime`` is right for them.
 """
 
 from __future__ import annotations
@@ -166,7 +171,8 @@ def orderlog_trades(source: Source, *, exact: bool = False) -> "pd.DataFrame":
     ``orderlog.as_placed``).
 
     ``system_print`` marks a trade the exchange booked without a match in the
-    book (settlements, liquidation-pool trades, vault nettings, HIP-4 outcome
+    book (settlements, lending-pool liquidations, vault nettings,
+    auto-deleveraging, positions taken over by the liquidator, HIP-4 outcome
     actions; see ``orderlog.Trade.is_system_print``). Exchange candles do not
     count them: leave them out of volume and price statistics when comparing
     with candles, e.g. ``trades[~trades.system_print]``.
@@ -203,9 +209,11 @@ def orderlog_trades(source: Source, *, exact: bool = False) -> "pd.DataFrame":
 def orderlog_orders(source: Source, *, exact: bool = False, include_rejects: bool = True) -> "pd.DataFrame":
     """Every order event of an order-log file.
 
-    Columns: ``time, block, status`` (Hyperliquid's name), ``side``
-    (``bid``/``ask``), ``tif, order_type, flags, oid, price, size`` (unfilled
-    at the event), ``account``. Rejected orders (``orderlog.REJECT_STATUSES``)
+    Columns: ``time, block, status`` (Hyperliquid's name; for the statuses
+    250 to 252, which the converter writes, this library's label, see
+    ``orderlog.Status``), ``side`` (``bid``/``ask``), ``tif, order_type,
+    flags, oid, price, size`` (unfilled at the event), ``account`` (the
+    address). Rejected orders (``orderlog.REJECT_STATUSES``)
     make up a large share of a busy file; ``include_rejects=False`` leaves
     them out.
     """
@@ -232,12 +240,14 @@ def positions_frame(replay: orderlog.Replay, mark: Optional[int] = None, *, exac
     """Every account's position as a replay stands (perpetual files), largest first.
 
     Columns: ``account, user_id, size`` (signed: positive long), ``entry_price,
-    unrealized`` (at ``mark``, x10**8, by default the book's mid price; the
-    files hold no mark price), ``realized`` (since 00:00), ``start_size`` (at
+    unrealized`` (at ``mark``, a price x10**8, by default the book's mid
+    price; the files hold no mark price; missing when the entry is not
+    known), ``realized`` (since 00:00), ``start_size`` (at
     00:00), ``fills`` (since 00:00), ``margin`` (``cross``, ``isolated`` or
     ``""`` when none is stored) and ``leverage`` (0 when none is stored). PnL
-    is before fees and funding. ``open_only=False`` keeps accounts that are
-    flat now. Run the replay to the moment first::
+    is before fees and funding. Sizes, prices and PnL are floats unless
+    ``exact=True`` (then integers x10**8). ``open_only=False`` keeps accounts
+    that are flat now. Run the replay to the moment first::
 
         replay = orderlog.Replay(path).run(until=aq.datetime_to_ticks(moment))
         frames.positions_frame(replay)
@@ -267,6 +277,8 @@ def positions_frame(replay: orderlog.Replay, mark: Optional[int] = None, *, exac
 def book_frame(book: orderlog.OrderBook, accounts: Optional[dict[int, str]] = None, *, exact: bool = False) -> "pd.DataFrame":
     """Every resting order of an order-level book: ``side, price, queue, size, account, oid``.
 
+    ``account`` is the address when ``accounts`` is given (``replay.accounts``),
+    otherwise the account's number in the file (``user_id``).
     ``queue`` is the place in its price's queue, 0 at the front. In a HIP-4
     outcome book (``book.outcome``) both side books share each price's queue,
     the orders placed as sells ahead of those placed as buys (see

@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.3.7 (2026-12-29)
+
+A review against 109 published files of 27 days (May 2023 to December 2026,
+every dataset): this package and the Rust crate agree on every one of them.
+What it found:
+
+- **A gap never comes before a depth update written before it.** `read_l2`
+  with `continuity` placed a gap before the first record at or after the
+  gap's time. In Hyperliquid L2 History a gap can carry the very time of the
+  last book before it, so that last update was applied to a book already
+  marked unknown, and `frames.l2_quotes` left its quote out (2 of 8 gaps in
+  one file of 19 April 2026, 3 of 27 in one of 15 December 2026). A gap
+  line's `ordinal` is the number of depth transactions written when the feed
+  broke, and the seed that ends the gap has the next one, so no depth update
+  lies between them: a gap now comes after every depth update before its
+  seed, and before the first trade at or after its time (a gap line of the
+  earlier node recorder, with `clear_ordinal`, still goes by time alone).
+- **`HYPERLIQUID_SPOT`**, the venue code of the spot pairs of Hyperliquid L2
+  History: `names.parse_l2_name("HYPE_USDC_HYPERLIQUID_SPOT_20261201.bin.lz4")`
+  gave the symbol `HYPE_USDC_HYPERLIQUID` on a venue `SPOT`.
+- `AccountPosition.day_pnl` is None for an account whose entry was not known
+  at some time of the day (a perpetual file without POSITION records,
+  published before 29 November 2026). It returned a number built on the
+  position's whole value once the position had gone flat.
+- Command line:
+  - `--at` with an offset (`2026-11-24T13:00+01:00`) is converted to UTC. It
+    was used as that moment but printed in its own offset under the label
+    UTC. A value that is not a time is refused in plain words.
+  - `alphaquick samples fetch NAME` prints the path alone on standard
+    output; the progress line goes to standard error, so
+    `path=$(alphaquick samples fetch NAME)` holds the path on the first run
+    too.
+  - `info` and `book` say when an L2 file holds trades only (such a file has
+    no book and no continuity file; before, they asked to download one), when
+    the file is from before 31 July 2026 (AlphaQuick's own recordings have no
+    continuity file before that day), and `info` prints "none marked" for a
+    file of the earlier recorder, which did not mark lost data (it printed
+    "gaps: 0"). `info` counts seeds, not "snapshots start".
+- Documentation corrected where it did not match the files:
+  - the README's fee example passed `price * size` to `FeeModel.fee`, which
+    takes the notional in USDC: `price * size / 10**16` for a record's
+    integers. `FeeModel.of(spot=True)` and what a missing `hip3_multiplier`
+    means are described;
+  - the book of a `Replay` is the exchange's at the end of each block, not
+    after every record (it can be crossed inside a block);
+  - `at_end` after `book_at` and `run(until=…)` does not mean the file was
+    cut short: a whole file of a quiet market also has nothing after the
+    moment;
+  - a continuity file comes only with a file that holds a book;
+    AlphaQuick's own recordings have none before 31 July 2026 and mark gaps
+    from 26 November 2026; Hyperliquid L2 History has one on every day and
+    none of the limits of the earlier files. Gap reasons `shutdown`,
+    `delisted` and `aws_recording_gap` are described;
+  - every record of an order-log file carries the time of its block, a USER
+    record too (the text said other records could carry other times);
+  - system prints include auto-deleveraging and positions taken over by the
+    liquidator, and the L2 view inside an order-log file, which every market
+    file carries, includes them without a mark;
+  - a 251 of a triggered order keeps the order's own flags and can be the
+    unfilled rest of a market order; the labels `correction: …` of 250 to
+    252 are this package's, not Hyperliquid's names, and most such records
+    are regular events;
+  - the earlier order-log file names were published until 26 November 2026;
+    the day's `INSTRUMENTS` index is not among the files the catalogue
+    offers;
+  - the wallet file is the exchange's last snapshot before 00:00 UTC, which
+    can be hours before midnight;
+  - every sample has its SHA-256 pinned; the small samples the tests
+    download are about 34 MB; blocks are 256 KiB at most.
+
 ## 0.3.6 (2026-12-24)
 
 - **HIP-4 queue order is the exchange's.** At one price of an outcome market
@@ -181,7 +251,8 @@ Samples and tests:
   `l2-btc-okx`, `l2-solusdt-binance`, `l2-solusdt-binance-bbo`), with sizes
   and SHA-256, cached under their folders (`Sample.relative_path`). The
   first-build ZEC sample and the files of 1 November and 23 October are no
-  longer listed (they stay downloadable at their addresses).
+  longer listed (the files of 1 November and 23 October stay downloadable at
+  their addresses; the ZEC sample was withdrawn later).
 - The sample tests read PURR/USDC, the Arsenal HIP-4 market and Hyperliquid
   BTC L2 with the gaps of its continuity file (`ALPHAQUICK_FETCH_SAMPLES=1`),
   and xyz:CL's positions (`ALPHAQUICK_FETCH_SAMPLES=all`).
