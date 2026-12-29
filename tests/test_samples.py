@@ -3,9 +3,9 @@ and Depth Replay produce for them.
 
 These run when the samples are already in the cache, or when
 ALPHAQUICK_FETCH_SAMPLES=1 lets the tests download the small ones (about
-28 MB: PURR/USDC, the Arsenal HIP-4 market and Hyperliquid BTC L2 with its
-continuity file). The xyz:CL order log (470 MB) runs when it is cached, or with
-ALPHAQUICK_FETCH_SAMPLES=all.
+34 MB: PURR/USDC, the Arsenal HIP-4 market, the wallet file and Hyperliquid
+BTC L2 with its continuity file). The xyz:CL order log (470 MB) runs when it
+is cached, or with ALPHAQUICK_FETCH_SAMPLES=all.
 
 A sample that is not there is skipped, unless ALPHAQUICK_REQUIRE_SAMPLES says
 it must run: ``1`` for the small ones (CI), ``all`` for every one. Then a
@@ -223,7 +223,7 @@ def test_every_l2_sample_has_its_continuity_file():
             assert companion.relative_path == l2.continuity_path(entry.relative_path)
 
 
-def test_fetch_brings_the_continuity_file_and_leaves_it_readable(tmp_path, monkeypatch):
+def test_fetch_brings_the_continuity_file_and_leaves_it_readable(tmp_path, monkeypatch, capsys):
     import hashlib
     import io
     import stat
@@ -259,3 +259,11 @@ def test_fetch_brings_the_continuity_file_and_leaves_it_readable(tmp_path, monke
     assert len(served) == 2
     samples.fetch("l2-x", tmp_path / "other", sidecar=False)
     assert not (tmp_path / "other" / "l2-depth-trades" / "X_OKX_20261127.continuity.jsonl").exists()
+    # The command prints the path alone on standard output, for path=$(alphaquick samples fetch NAME);
+    # the progress lines go to standard error.
+    from alphaquick import cli
+    capsys.readouterr()
+    assert cli.main(["samples", "fetch", "l2-x", "--dir", str(tmp_path / "cli")]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == str(tmp_path / "cli" / "l2-depth-trades" / "X_OKX_20261127.bin.lz4") + "\n"
+    assert printed.err.count("downloading ") == 2

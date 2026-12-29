@@ -5,9 +5,10 @@ market with both books an OUTCOME record, then the BLOCK the day starts from
 (timed just before 00:00 UTC) followed by the resting book at 00:00 UTC as
 SNAPORDER records in queue order, in a perpetual market's file every
 account's position at 00:00 as POSITION records, then each block of the day:
-a BLOCK record followed by that block's ORDER events and TRADEs. USER records name each
-account before its first use, and carry the time of the block it first
-appears in, so the BLOCK records are the clock.
+a BLOCK record followed by that block's ORDER events and TRADEs. A USER record
+names each account right before the first record that refers to it, in the
+same block. Every record carries the time of its block (META and OUTCOME that
+of the block the day starts from), so the BLOCK records are the clock.
 
 Within a block the records come in the order they must be applied: orders
 that open, are rejected or trigger, then the trades, then the converter's
@@ -23,11 +24,19 @@ Rebuild the book with :class:`Replay` (or :class:`OrderBook` directly)::
     replay.book.best_bid()
     replay.positions               # perpetual files: every account's position now
 
-Files are published one folder per day and market type (in R2 under
-``hyperliquid/hlc_v2/``): ``<YYYYMMDD>/PERPS/BTC_HLC_<YYYYMMDD>.bin.lz4``,
-``HIP3/xyz_CL_…``, ``SPOT/HYPE_USDC_…`` and ``HIP4/<title>_id<outcome id>_…``,
-listed with each market's venue id in ``INSTRUMENTS_HLC_<YYYYMMDD>.json``
-(see :mod:`alphaquick.names`).
+The book is the exchange's at the end of each block. While a block's records
+are being applied it is a state on the way there and can be crossed: read it
+when the next BLOCK record arrives, or after :meth:`Replay.run`.
+
+Every market file also carries the day as an aggregated L2 view (record kinds
+0 and 1, read with :func:`alphaquick.l2.read_l2`); its trades include the
+system prints, which are not marked there.
+
+Files are published one folder per day and market type:
+``<YYYYMMDD>/PERPS/BTC_HLC_<YYYYMMDD>.bin.lz4``, ``HIP3/xyz_CL_…``,
+``SPOT/HYPE_USDC_…`` and ``HIP4/<title>_id<outcome id>_…`` (see
+:mod:`alphaquick.names`). A spot pair's or an outcome's own venue id (``@107``,
+``HIP4:<id>``) is the coin of the file's META record.
 
 See https://docs.alphaquick.io/data/hyperliquid-order-log#format
 """
@@ -100,7 +109,10 @@ class Status(IntEnum):
     """Order event statuses. The names are Hyperliquid's, except 250-252.
 
     250-252 are written by the converter, not by the exchange, and are applied
-    like any other event (in file order):
+    like any other event (in file order). Their names here (``CORRECTION_…``,
+    ``"correction: …"``) are this library's and say more than is true of most
+    of them: only a record with ``ORDER_SNAPSHOT_FIX`` is a correction, and
+    those are rare. The others are regular events the exchange does not log:
 
     * 250 removes the order. With ``ORDER_SNAPSHOT_FIX``: an exchange snapshot
       shows the order is gone. Without it: it follows the reject of a triggered
@@ -108,8 +120,10 @@ class Status(IntEnum):
     * 251 adds the order at the back of its price. With ``ORDER_REBUILT``: an
       order of a system account (Hyperliquidity) placed in that block. With
       ``ORDER_SNAPSHOT_FIX``: an exchange snapshot shows the order rests.
-      With neither: a triggered stop or take-profit limit order that starts
-      resting (the exchange logs no ``open`` for it).
+      With neither (the order's own flags, such as ``ORDER_TRIGGER``, stay):
+      a triggered stop or take-profit order that starts resting, a limit
+      order at its price or the unfilled rest of a market order (the exchange
+      logs only ``triggered`` for it).
     * 252 sets the order's remaining size and keeps its place in the queue.
       With ``ORDER_RO_CAP`` (and ``ORDER_REDUCE_ONLY``): the exchange shrank a
       reduce-only order to the account's position; written after the block's
@@ -154,7 +168,9 @@ class Status(IntEnum):
     OTHER = 255  #: a status the format has no code for (never in published files)
 
 
-#: Hyperliquid's own name of each status.
+#: Hyperliquid's own name of each status. 250 to 252 and 255 have none: the
+#: converter writes them, and their labels here are this library's (see
+#: :class:`Status` for what each means with its flags).
 STATUS_NAMES = {
     0: "open", 1: "filled", 2: "canceled", 3: "badAloPxRejected", 4: "perpMarginRejected",
     5: "minTradeNtlRejected", 6: "iocCancelRejected", 7: "tooManyOpenOrdersRejected",
@@ -223,7 +239,8 @@ class TradeKind(IntEnum):
 
 
 def status_name(code: int) -> str:
-    """Hyperliquid's name of a status code, or ``"status <code>"`` for one this version does not know."""
+    """Hyperliquid's name of a status code (this library's label for 250 to 252 and 255, which the
+    converter writes), or ``"status <code>"`` for one this version does not know."""
     return STATUS_NAMES.get(code, f"status {code}")
 
 
@@ -289,7 +306,8 @@ class Block(NamedTuple):
 
 
 class User(NamedTuple):
-    """An account. Each appears once, before the first record that refers to it."""
+    """An account. Each appears once, right before the first record that refers to it,
+    in the same block (its ``time`` is that block's)."""
 
     time: int
     user_id: int  #: a number local to the file
@@ -362,11 +380,14 @@ class Trade(NamedTuple):
 
         HIP-4 settlements and outcome actions (mint, merge, negate) against a
         system account; in perpetual and spot files, the settlement of
-        positions when a market is delisted, lending-pool liquidations and
-        vault position nettings. The counter-order was never in a book, so do
-        not expect to find it there. Exchange candles do not count these
-        trades: leave them out of volume and price statistics when comparing
-        with candles.
+        positions when a market is delisted, lending-pool liquidations, vault
+        position nettings, auto-deleveraging (a position closed against an
+        opposite one) and positions taken over by Hyperliquid's liquidator
+        (``0x4000…000a``). The counter-order was never in a book, so do not
+        expect to find it there. A system print moves both accounts'
+        positions like any trade. Exchange candles do not count these trades:
+        leave them out of volume and price statistics when comparing with
+        candles.
         """
         return (self.flags >> TRADE_DIRECTION_SHIFT) & 3 == TRADE_SYSTEM_PRINT
 
@@ -432,9 +453,9 @@ OrderLogRecord = Union[Meta, Block, User, SnapOrder, Order, Trade, Outcome, Posi
 def read_orderlog(source: Source) -> Iterator[OrderLogRecord]:
     """Yield every order-log record of a file, in file order.
 
-    The aggregated L2 view some files also carry (record kinds 0 and 1, read
-    with :func:`alphaquick.l2.read_l2`) and kinds this version does not know
-    are skipped.
+    The aggregated L2 view every market file also carries (record kinds 0 and
+    1, read with :func:`alphaquick.l2.read_l2`) and kinds this version does
+    not know are skipped.
 
     An order-log file starts with its META record. A file whose first record
     is a depth update or a trade (kind 0 or 1) is an L2 depth & trades file:
@@ -630,7 +651,10 @@ class RestingOrder:
         self.size = size
         self.user_id = user_id
         self.flags = flags
-        #: arrival number: lower is earlier, so further ahead in its price's queue
+        #: arrival number: lower is earlier, so further ahead in its price's
+        #: queue. In an outcome book that holds within the orders placed as
+        #: sells and within those placed as buys: the sells come first at a
+        #: price, whatever their number (see :meth:`OrderBook.queue`).
         self.seq = seq
 
     def __repr__(self) -> str:
@@ -685,6 +709,7 @@ class OrderBook:
         self._book_bit = ORDER_SECOND_SIDE if outcome else 0
 
     def __len__(self) -> int:
+        """Orders in the book, those filled down to size 0 and not removed yet included."""
         return len(self.orders)
 
     @property
@@ -920,7 +945,7 @@ class AccountPosition:
     """
 
     __slots__ = ("user_id", "size", "_entry", "realized", "start_size", "start_entry_notional",
-                 "margin", "leverage", "fills", "entry_known")
+                 "margin", "leverage", "fills", "entry_known", "_day_known")
 
     def __init__(self, user_id: int, size: int = 0, entry_notional: int = 0, margin: int = MARGIN_UNKNOWN,
                  leverage: int = 0) -> None:
@@ -928,18 +953,26 @@ class AccountPosition:
         self.size = size  #: x10**8, signed: positive long, negative short
         self._entry = entry_notional // 100  # the exchange's integer, x10**6
         #: realized PnL since 00:00 x10**8: (fill price - entry price) x closed size
-        #: for a long, the opposite for a short, summed (Hyperliquid's closed PnL)
+        #: for a long, the opposite for a short, summed (Hyperliquid's closed PnL).
+        #: Closings made while the entry was not known (``entry_known``) are not in it.
         self.realized = 0
-        self.start_size = size  #: the position at 00:00 x10**8 (its POSITION record; 0 without one)
-        self.start_entry_notional = entry_notional  #: its entry notional at 00:00 x10**8
+        #: the position at 00:00 x10**8: its POSITION record or, in a file
+        #: without POSITION records, the position before the account's first
+        #: fill (0 for an account with neither)
+        self.start_size = size
+        #: its entry notional at 00:00 x10**8 (0, not known, in a file without POSITION records)
+        self.start_entry_notional = entry_notional
         self.margin = margin  #: from the POSITION record: MARGIN_CROSS, MARGIN_ISOLATED or MARGIN_UNKNOWN
         self.leverage = leverage  #: from the POSITION record, 0 when none is stored
         self.fills = 0  #: fills since 00:00
         #: False when the entry is not known: the file has no POSITION records
         #: (perpetual files published before 29 November 2026) and the account
         #: held a position before its first fill, or a fill's start position
-        #: disagreed with the rebuilt one (never in a published file)
+        #: disagreed with the rebuilt one (never in a published file). It is
+        #: known again once the position goes flat or through zero; the day's
+        #: PnL (:meth:`day_pnl`) stays unknown.
         self.entry_known = True
+        self._day_known = True  # False once a fill came while the entry was not known
 
     @property
     def entry_notional(self) -> int:
@@ -963,21 +996,36 @@ class AccountPosition:
         return self.size * mark // SCALE - (1 if self.size > 0 else -1) * self._entry * 100
 
     def start_unrealized(self, mark: int) -> int:
-        """The 00:00 position's unrealized PnL x10**8 at a mark price (the 00:00 mark)."""
+        """The 00:00 position's unrealized PnL x10**8 at a mark price (the 00:00 mark).
+
+        In a file without POSITION records the 00:00 entry is not known
+        (``start_entry_notional`` is 0), and this is the position's whole
+        value at the mark, not a PnL.
+        """
         if not self.start_size:
             return 0
         return self.start_size * mark // SCALE - (1 if self.start_size > 0 else -1) * self.start_entry_notional
 
     def day_pnl(self, mark: int, start_mark: int) -> Optional[int]:
-        """PnL since 00:00 x10**8: realized + unrealized at ``mark`` - unrealized at 00:00 at ``start_mark``."""
+        """PnL since 00:00 x10**8: realized + unrealized at ``mark`` - unrealized at 00:00 at ``start_mark``.
+
+        None when the entry is not known now, or was not known at some time
+        of the day (a file without POSITION records, for an account that held
+        a position before its first fill): the day's realized PnL is then
+        incomplete, also after ``entry_known`` is True again.
+        """
         now = self.unrealized(mark)
-        return None if now is None else self.realized + now - self.start_unrealized(start_mark)
+        if now is None or not self._day_known:
+            return None
+        return self.realized + now - self.start_unrealized(start_mark)
 
     def fill(self, delta: int, price: int) -> None:
         """Apply one fill: ``delta`` x10**8 signed (positive for a buy), ``price`` x10**8."""
         old_size, old_entry = self.size, self._entry
         self.size, self._entry, closed = position_fill(old_size, old_entry, delta, price)
         self.fills += 1
+        if not self.entry_known:
+            self._day_known = False  # what this fill closed is not counted: no PnL for the day
         if closed and self.entry_known:
             # the entry notional the closed part carried, as the exchange removed it
             removed = old_entry - (self._entry if abs(delta) <= abs(old_size) else 0)
@@ -1001,6 +1049,10 @@ class Replay:
     """Read a file and keep its book up to date as you iterate.
 
     Iterating yields each record after it has been applied to :attr:`book`.
+    The book is the exchange's at the end of each block: while a block's
+    records are being applied it is a state on the way there and can be
+    crossed, so read it when a Block record is yielded (the block before it
+    is then complete) or after :meth:`run`.
     Alongside it the replay keeps the file's :attr:`meta`, :attr:`outcome`
     (outcome files with both books), the accounts seen so far
     (:attr:`accounts`, user id -> address), the current :attr:`block` and, for
@@ -1066,9 +1118,8 @@ class Replay:
         stood at that moment. The file's first block, which carries the
         day-start book, is always read, so a moment before the day starts gives
         the day-start book. Otherwise read to the end of the file. Blocks are the
-        clock: other records can carry other times (an account's USER record,
-        written before its first use, keeps the time of the block it first
-        appears in). A replay can be run on in steps
+        clock: every other record carries the time of its block. A replay can
+        be run on in steps
         (``run(until=t1)``, then ``run(until=t2)`` or a ``for`` loop): each
         continues where the previous one stopped.
         """
@@ -1109,7 +1160,10 @@ class Replay:
 
         After ``run(until=…)`` it means the file has no block later than
         ``until``: the book is the file's last, as of :attr:`block`, which can
-        be well before the moment asked (a file cut short, such as a preview).
+        be well before the moment asked. A file holds only the blocks in which
+        something happened to the instrument, so that is the rule in a quiet
+        market, and also what a preview or a file cut short between two
+        frames looks like.
         It stays False when reading stopped at an error (a truncated or
         damaged file raises :class:`alphaquick.FormatError`, and raises it
         again if the replay is run on).

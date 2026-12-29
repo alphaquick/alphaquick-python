@@ -74,18 +74,29 @@ def _file_day(path: str, kind: str) -> Optional[date]:
 
 
 def parse_moment(text: str, day: Optional[date]) -> datetime:
-    """``HH:MM[:SS[.ffffff]]`` on the file's day, or a full ISO date and time; always UTC."""
+    """``HH:MM[:SS[.ffffff]]`` on the file's day, or a full ISO date and time.
+
+    The result is in UTC: a time without an offset is taken as UTC, one with
+    an offset (``2026-11-24T13:00+01:00``) is converted.
+    """
     clock = re.fullmatch(r"(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?", text.strip())
-    if clock:
-        if day is None:
-            raise ValueError("the file's day is not known: give a full date and time, e.g. 2026-11-01T12:00")
-        hours, minutes, seconds, fraction = clock.groups()
-        moment = dtime(int(hours), int(minutes), int(seconds or 0), int((fraction or "0").ljust(6, "0")))
-        return datetime.combine(day, moment, timezone.utc)
-    # Python 3.10's fromisoformat takes 0, 3 or 6 fraction digits: pad to 6.
-    iso = re.sub(r"\.(\d{1,6})", lambda m: "." + m.group(1).ljust(6, "0"), text.strip().replace("Z", "+00:00"))
-    moment = datetime.fromisoformat(iso)
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    try:
+        if clock:
+            if day is None:
+                raise ValueError("the file's day is not known: give a full date and time, e.g. 2026-11-01T12:00")
+            hours, minutes, seconds, fraction = clock.groups()
+            moment = dtime(int(hours), int(minutes), int(seconds or 0), int((fraction or "0").ljust(6, "0")))
+            return datetime.combine(day, moment, timezone.utc)
+        # Python 3.10's fromisoformat takes 0, 3 or 6 fraction digits: pad to 6.
+        iso = re.sub(r"\.(\d{1,6})", lambda m: "." + m.group(1).ljust(6, "0"), text.strip().replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(iso)
+    except ValueError as error:
+        if "day is not known" in str(error):
+            raise
+        raise ValueError(f"--at {text!r} is not a time: give HH:MM[:SS[.ffffff]] on the file's day, or a full date "
+                         "and time such as 2026-11-24T12:00 (UTC, unless it ends with an offset such as +01:00)") from None
+    # a time with an offset is that moment in UTC: everything printed is UTC
+    return moment.astimezone(timezone.utc) if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 # --------------------------------------------------------------------------
@@ -109,13 +120,14 @@ def cmd_info(args: argparse.Namespace) -> int:
         if parsed:
             print(f"L2 depth & trades: {parsed.symbol} on {parsed.venue}, {parsed.day}")
         continuity = _continuity(path, args.continuity)
+        lines = l2.read_continuity(continuity) if continuity is not None else None
         book = l2.L2Book()
         depth = trades = clears = 0
         gaps: Counter = Counter()
         first = last = None
         truncated = None
         try:
-            for event in l2.read_l2(path, continuity=continuity):
+            for event in l2.read_l2(path, continuity=lines):
                 kind_of = type(event)
                 if kind_of is l2.Gap:
                     gaps[event.reason] += 1
@@ -133,14 +145,19 @@ def cmd_info(args: argparse.Namespace) -> int:
             truncated = error
         if truncated is not None and first is None:
             raise truncated  # cut before its first record: there is nothing to report
-        print(f"{depth:,} depth updates ({clears:,} snapshots start), {trades:,} trades")
+        print(f"{_count(depth, 'depth update')}, {_count(clears, 'seed')} (fresh copies of the book), {_count(trades, 'trade')}")
         if first is not None:
             print(f"from {ticks_to_datetime(first):%Y-%m-%d %H:%M:%S.%f} to {ticks_to_datetime(last):%Y-%m-%d %H:%M:%S.%f} UTC")
-        if continuity is not None:
+        if lines is not None:
             told = ", ".join(f"{reason} {n:,}" for reason, n in gaps.most_common())
-            print(f"gaps in the feed (continuity file): {sum(gaps.values()):,}" + (f" ({told})" if told else ""))
+            if not gaps and any(line.get("reason") == "legacy_seed" for line in lines):
+                # the earlier recorder (files up to 2026-11-25) did not detect lost messages
+                print("gaps in the feed (continuity file): none marked. This file is from the earlier recorder, "
+                      "which did not mark lost data: its book can be out of date without a sign")
+            else:
+                print(f"gaps in the feed (continuity file): {sum(gaps.values()):,}" + (f" ({told})" if told else ""))
         else:
-            _no_continuity(path)
+            _no_continuity(path, has_book=depth > 0)
         bid, ask = book.best_bid(), book.best_ask()
         print(f"book at the end: best bid {_px(bid and bid[0])}, best ask {_px(ask and ask[0])}, "
               f"{len(book.bids):,} bid / {len(book.asks):,} ask levels")
@@ -172,7 +189,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     meta = replay.meta
     if meta is not None:
         market = names.parse_orderlog_name(path)
-        coin = replay.outcome.title if replay.outcome is not None else meta.coin  # META holds an outcome's title cut short
+        # META of an outcome file holds HIP4:<id> (the title, cut short, in some earlier files): show the title
+        coin = replay.outcome.title if replay.outcome is not None else meta.coin
         print(f"Order log: {coin}{f' ({market.market})' if market else ''}, day {meta.day}, starts from block {meta.start_block:,}")
     if replay.outcome is not None:
         info = replay.outcome
@@ -213,7 +231,24 @@ def _continuity(path: str, given: Optional[str]):
     return sibling if sibling and os.path.isfile(sibling) else None
 
 
-def _no_continuity(path: str) -> None:
+def _count(number: int, what: str) -> str:
+    """``1 trade``, ``2 trades``."""
+    return f"{number:,} {what}{'' if number == 1 else 's'}"
+
+
+#: AlphaQuick's own recordings have a continuity file from this day on.
+_FIRST_CONTINUITY_DAY = "20260731"
+
+
+def _no_continuity(path: str, has_book: bool = True) -> None:
+    if not has_book:
+        print("trades only: such a file has no book and no continuity file")
+        return
+    parsed = names.parse_l2_name(path)
+    if parsed is not None and parsed.day < _FIRST_CONTINUITY_DAY:
+        print("no continuity file: AlphaQuick's own recordings have none before 31 July 2026, and their files do "
+              "not mark lost data (Hyperliquid L2 History has one for every day: download it with the data file)")
+        return
     sibling = os.path.basename(l2.continuity_path(path)) if path.endswith(".bin.lz4") else "<name>.continuity.jsonl"
     print(f"no continuity file ({sibling}) next to the file: gaps in the feed are not known. "
           "Download it with the data file, or pass --continuity PATH.")
@@ -263,7 +298,8 @@ def cmd_book(args: argparse.Namespace) -> int:
             print(f"(the file ends at {ticks_to_datetime(book.time):%Y-%m-%d %H:%M:%S.%f} UTC: the book below is from there)")
         elif until is not None and book.at_end and book.time is not None and book.time < until:
             print(f"(the file's last book update is at {ticks_to_datetime(book.time):%Y-%m-%d %H:%M:%S.%f} UTC, before "
-                  "the moment asked: the book below is as of then, and the file does not show whether it changed after)")
+                  "the moment asked: the book below is as of then. In a whole file the book did not change again; "
+                  "a preview or a file cut short does not show whether it did)")
         elif until is not None and book.time is None:
             first = next((e for e in l2.read_l2(path) if type(e) is l2.DepthUpdate), None)
             if first is not None:
@@ -274,7 +310,8 @@ def cmd_book(args: argparse.Namespace) -> int:
         if not book.consistent:
             print("(the book is in the middle of a transaction at this moment)")
         if continuity is None:
-            _no_continuity(path)
+            # no update at all up to the end of the file: it holds trades only
+            _no_continuity(path, has_book=not (book.at_end and book.time is None))
         _gap_warning(book, "the moment asked" if until is not None else "the end of the file")
         return _truncated(truncated)
     replay = orderlog.Replay(path)
@@ -290,7 +327,8 @@ def cmd_book(args: argparse.Namespace) -> int:
         _need_meta(replay, None)
         if until is not None and replay.at_end and replay.block is not None and replay.block.time < until:
             print(f"(the file's last block is {replay.block.number:,}, at {replay.block.datetime:%Y-%m-%d %H:%M:%S.%f} UTC, "
-                  "before the moment asked: the book below is as of then, and the file does not show whether it changed after)")
+                  "before the moment asked: the book below is as of then. In a whole file nothing happened to the "
+                  "instrument after it; a preview or a file cut short does not show what did)")
         elif until is not None and replay.block is not None and replay.block.time > until:
             print(f"(the file starts from block {replay.block.number:,}, at {replay.block.datetime:%Y-%m-%d %H:%M:%S.%f} UTC, "
                   "after the moment asked: the book below is the one the file starts from)")

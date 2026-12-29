@@ -17,7 +17,7 @@ the account that placed it. Each file holds one instrument for one UTC day.
   instrument for a day, with accounts and queue positions, and in a perpetual
   market's file every account's position. It covers perpetuals, HIP-3
   markets, spot and HIP-4 outcome (prediction) markets. Each day also has a
-  wallet file: every account with a balance at 00:00.
+  wallet file: every account with a balance at the start of the day.
 
 | Exchange | What the files hold |
 |---|---|
@@ -50,7 +50,7 @@ a file without writing code.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.6"
+pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.7"
 alphaquick --version
 ```
 
@@ -108,10 +108,12 @@ Sizes in MB of 10⁶ bytes (`alphaquick samples` and `alphaquick info` count
 MB of 1024 × 1024 bytes, as alphaquick.io does: 13.8 MB for PURR/USDC). Each
 L2 sample comes with its [continuity file](https://docs.alphaquick.io/data/l2-depth-trades#continuity-file),
 which `fetch` puts next to it (it is also a sample of its own,
-`<name>-continuity`). Every sample but BTC has its SHA-256 pinned in
+`<name>-continuity`). Every sample has its SHA-256 pinned in
 `alphaquick.samples`, and downloads are limited to 30 an hour per address.
-The first run of anything on `orderlog-xyz-cl` downloads 470 MB; there is no
-smaller perpetual sample with positions.
+The first run of anything on `orderlog-xyz-cl` downloads 470 MB: it is the
+smallest whole day of a perpetual market, with its positions, among them.
+`fetch` prints the path alone on standard output (the progress line goes to
+standard error), so `path=$(alphaquick samples fetch orderlog-hip4)` works.
 
 They are also on [alphaquick.io/data](https://alphaquick.io/data) under
 **Free samples**. The
@@ -155,14 +157,24 @@ short        87,999.994    88.41433313       706,273.27             0.00  0xc568
 ```
 
 `alphaquick info` also reads a day's wallet file (`WALLETS_HLC_<day>.jsonl.lz4`)
-and `alphaquick dump` gives its lines.
+and `alphaquick dump` gives its account lines (the first line, which
+describes the file, is what `info` shows; `--type` and `--l2` do not apply
+to it).
+
+`--at` takes a UTC time on the file's day (`12:00`, `12:00:30.5`) or a full
+date and time (`2026-11-24T12:00`); one that ends with an offset
+(`2026-11-24T13:00+01:00`) is converted to UTC. `info` on an L2 file counts
+its seeds (the fresh copies of the book) and the gaps of its continuity
+file, and says so when the file has none of its own: a file of trades alone
+has no book and no continuity file.
 
 ## In Python
 
 Prices, sizes and positions are integers × 10⁸ (`alphaquick.SCALE`), with no
-float rounding. (L2 files up to 2026-11-25 hold prices and sizes to 6 decimal
-places only.) Record times are .NET ticks (100 ns since 0001-01-01 UTC);
-`aq.ticks_to_datetime` converts them.
+float rounding. (AlphaQuick's own L2 recordings up to 2026-11-25 hold prices
+and sizes to 6 decimal places only; Hyperliquid L2 History keeps the venue's
+digits on every day.) Record times are .NET ticks (100 ns since 0001-01-01
+UTC); `aq.ticks_to_datetime` converts them.
 
 ### L2 depth & trades
 
@@ -185,22 +197,52 @@ A trade's `side` is the aggressor, 1 buy or 2 sell (LIGHTER files up to
 (1, 2, …), given by the recorder, not the venue's id; in files up to 2026-11-25
 it starts again at 1 after a restart of the recorder, so it can repeat.
 
-**Gaps.** Next to each file, `<name>.continuity.jsonl` records every fresh
-start of the book (`seed`) and every break in the venue's feed (`gap`: a
-disconnect, a sequence gap, …). After a gap no depth is written for the
-instrument until the next seed, an update with the `CLEAR` flag; trades go on.
-`aq.read_continuity(path)` reads the lines. With `continuity="auto"` (the file
-next to the data file) or a path, `read_l2` yields each gap as an `l2.Gap`
-event before the first record at or after its time, and never after the
-`CLEAR` update that ends it; `L2Book.apply` then sets `book.known` to False
-until that update. Use `book.consistent and book.known`.
+**Gaps.** Next to a file that holds a book, `<name>.continuity.jsonl` records
+every fresh start of the book (`seed`) and every break in the venue's feed
+(`gap`: a disconnect, a sequence gap, …). After a gap no depth is written for
+the instrument until the next seed, an update with the `CLEAR` flag; trades go
+on. `aq.read_continuity(path)` reads the lines. With `continuity="auto"` (the
+file next to the data file) or a path, `read_l2` yields each gap as an
+`l2.Gap` event: after every depth update written before it, before the first
+trade at or after its time, and never after the `CLEAR` update that ends it.
+`L2Book.apply` then sets `book.known` to False until that update. Use
+`book.consistent and book.known`. A gap's `reason` is `disconnect`,
+`sequence`, `unparsable`, `shutdown` (the recorder was stopped for an
+update), `delisted` (the venue no longer lists the instrument: no data was
+lost) or, in Hyperliquid L2 History, `aws_recording_gap` (a break in the
+recording Hyperliquid publishes).
+
+Not every file has a continuity file, and not every loss is marked:
+
+- A file of trades alone has none (the HIP-3 and spot files of Hyperliquid L2
+  History, for example), nor have AlphaQuick's own recordings of days before
+  31 July 2026, whose files hold no `CLEAR` either: their book starts empty
+  and fills as levels change.
+- AlphaQuick's own recordings mark gaps from 26 November 2026. Earlier files
+  have seed lines only, even where data is missing, so `book.known` stays
+  True in them (`alphaquick info` says "none marked").
+- A recorder that stopped without closing its files leaves no gap line: a
+  `snapshot` seed after the first line of a file can mean a restart, with the
+  book unknown from the last record before it.
 
 `l2.book_at(path, aq.datetime_to_ticks(moment))` gives the book at a moment
 (it reads the continuity file next to `path` by default; check `book.known`).
 Only depth updates decide where it stops, so a trade stamped a little later
 does not cut the book short. When the file has no depth update after the
-moment (it was cut short, as a preview is), `book.at_end` is True and the book
-is as of `book.time`, which can be well before the moment.
+moment, `book.at_end` is True and the book is as of `book.time`, which can be
+well before the moment: the book did not change again that day, or the file
+is a preview or was cut short.
+
+Known issues of AlphaQuick's own recordings up to 2026-11-25, besides the
+6 decimal places: trades can be repeated (the recent trades a venue sends
+when a connection opens were recorded again after each reconnect, on
+`HYPERLIQUID`, `DYDX`, `UPBIT`, `BITHUMB` and `LIGHTER`), and `BITHUMB` depth
+updates from 29 June 2026 carry no usable time (it decodes to a date far
+outside the day; trade times are right), so `book_at` cannot place a moment
+in those files: apply the records in file order. In a pandas frame such a
+time comes out as an unrelated date, because a nanosecond timestamp holds
+only the years 1677 to 2262.
+[The full list](https://docs.alphaquick.io/data/l2-depth-trades#known-issues-in-files-up-to-25-november-2026).
 
 `aq.L2Book(uncross=True)` drops the levels a new level crosses, as Depth
 Replay does. It is there for BINANCE_USDM and ASTER files up to 2026-11-25:
@@ -240,10 +282,18 @@ for record in replay:
         maker = replay.address(record.maker_user_id)
 ```
 
+The book is the exchange's at the end of each block. While a block's records
+are being applied it is a state on the way there and can be crossed (in the
+PURR/USDC sample after 3,861 of its 578,620 records, and at the end of none
+of its 155,638 blocks): to sample the book, read it when a `Block` record is
+yielded (the block before it is then complete), or after
+`replay.run(until=…)`.
+
 `aq.read_orderlog(path)` yields the records without keeping a book: `Meta`,
 `Block`, `User`, `SnapOrder`, `Position`, `Order`, `Trade` and `Outcome`. The status, time
 in force and order type codes are in `ol.Status`, `ol.Tif` and `ol.OrderType`;
-`ol.status_name(code)` gives Hyperliquid's name, and `ol.REMOVING_STATUSES` and
+`ol.status_name(code)` gives Hyperliquid's name (for 250 to 252, which the
+converter writes, a label of this package), and `ol.REMOVING_STATUSES` and
 `ol.REJECT_STATUSES` say which statuses take an order off the book and which
 are rejections. Apply the records in file order (`Replay` does): within a
 block the format puts opens, rejects and triggers first, then the trades,
@@ -253,17 +303,24 @@ Statuses 250–252 are written by the converter and change the book like any
 other event; their flags say why. 251 with `ol.ORDER_REBUILT` is an order of
 a system account (Hyperliquidity), whose placement the node never logs,
 written in the block it was placed in; 251 with neither that flag nor the
-one below is a triggered stop or take-profit limit order that starts resting. 252 with `ol.ORDER_RO_CAP` is
+one below (the order's own flags, such as `ol.ORDER_TRIGGER`, stay) is a
+triggered stop or take-profit order that starts resting, as a limit order at
+its price or the unfilled rest of a market order. 252 with `ol.ORDER_RO_CAP` is
 the exchange shrinking a reduce-only order to the account's position, written
 after the block's trades with the size after them. 250, 251 or 252 with
 `ol.ORDER_SNAPSHOT_FIX` is a correction against an exchange snapshot, in a
-`Block` of its own.
+`Block` of its own. Only those last are corrections, and they are rare: the
+names `ol.Status.CORRECTION_…` and the labels `correction: …` that
+`status_name` gives for 250 to 252 are this package's, kept as they were.
 
 `trade.is_system_print` marks a trade the exchange booked without a match in
-the book: settlements, lending-pool liquidations, vault nettings, HIP-4
-outcome actions. Its counter-order was never in a book. Exchange candles do
-not count these trades, so leave them out of volume and price statistics
-when you compare with candles.
+the book: settlements, lending-pool liquidations, vault nettings,
+auto-deleveraging, positions taken over by Hyperliquid's liquidator, HIP-4
+outcome actions. Its counter-order was never in a book; it moves both
+accounts' positions like any trade. Exchange candles do not count these
+trades, so leave them out of volume and price statistics when you compare
+with candles. The aggregated L2 view inside an order-log file
+(`aq.read_l2(path)`) includes them without a mark.
 
 Queue order is the order of placement (in a HIP-4 outcome market, sells
 first: see below). It is exact except among orders at one price placed less
@@ -306,21 +363,27 @@ p = replay.position(user_id)               # its position now: p.size, p.entry_p
 ```
 
 Each `ol.AccountPosition` has `size`, `entry_price`, `entry_notional`,
-`realized` (since 00:00), `unrealized(mark)`, `day_pnl(mark, start_mark)`,
-`start_size`, `margin`, `leverage` and `fills`, all integers × 10⁸ and before
-fees and funding. On the free xyz:CL sample every fill agrees, and at the
+`realized` (since 00:00), `unrealized(mark)`, `day_pnl(mark, start_mark)`
+and `start_size`, integers × 10⁸ (`mark` too: there is no default, take
+`replay.book.mid()`), and `margin` (a code), `leverage` and `fills` (plain
+numbers). PnL is before fees and funding. On the free xyz:CL sample every fill agrees, and at the
 end 2,188 positions are open, the largest a short of 120,000 at 92.8074.
 Spot and HIP-4 files are not rolled (`replay.tracks_positions` is False):
 there a trade's start position is the account's token balance. Perpetual
 files published before 29 November 2026 have no POSITION records: an
 account that held a position before its first fill has
-`entry_known == False` until it goes flat.
+`entry_known == False` until it goes flat or changes side, and no `day_pnl`
+for that day (what it closed before then is not in `realized`).
 
 ### Wallets at the start of the day
 
 `WALLETS_HLC_<day>.jsonl.lz4`, next to a day's folders, is one LZ4 frame of
-JSON lines: every account with a balance at 00:00, its perpetual collateral,
-spot balances, sub-accounts, API agents, vaults, referrer and fee rates.
+JSON lines: every account with a balance at the start of the day, its
+perpetual collateral, spot balances, sub-accounts, API agents, vaults,
+referrer and fee rates. The values are the exchange's last snapshot of all
+accounts before 00:00 UTC; the file's first line gives its time (23:20 UTC
+the evening before for 24 November 2026, several hours before midnight on
+some days).
 
 ```python
 from alphaquick import wallets
@@ -331,7 +394,8 @@ for wallet in wallets.read("WALLETS_HLC_20261124.jsonl.lz4"):
 ```
 
 `wallets.load(path)` gives `(meta, {address: wallet})` for the whole file
-(about 2.5 million accounts) and `wallets.count(path)` the number of accounts.
+(about 2.5 million accounts in November 2026) and `wallets.count(path)` the
+number of accounts. A file cut short raises an error on the way.
 
 What a fill cost in trading fees follows from the account's line
 (`alphaquick.fees`): its own rates (`fee_rates`, the base schedule without
@@ -342,9 +406,13 @@ HIP-3 market (0.2 in growth mode, as xyz:CL was):
 from alphaquick import fees
 
 model = fees.FeeModel.of(wallet, hip3_multiplier=0.2)   # wallet: its line, or None
-fee = model.fee(price * size, maker=True)                 # USDC; a rebate is negative
+fee = model.fee(trade.price * trade.size / 10**16, maker=True)   # the notional in USDC; a rebate is negative
 ```
 
+`fee` takes the notional in USDC, so a record's price and size (both × 10⁸)
+are divided by 10¹⁶. `FeeModel.of(wallet, spot=True)` takes the account's
+spot rates, for a spot pair's file. Without `hip3_multiplier` a fill is
+counted at the main dex's rate, which no HIP-3 market charges.
 Builder fees and funding are not in the files. See
 https://docs.alphaquick.io/data/hyperliquid-order-log#trading-fees
 
@@ -377,8 +445,7 @@ title and outcome id (see below).
 
 ### File names and folders
 
-Order-log files are published one folder per day and market type
-(`hyperliquid/hlc_v2/<day>/` in R2):
+Order-log files are published one folder per day and market type:
 
 | Folder | File name | Example |
 |---|---|---|
@@ -393,9 +460,14 @@ Next to the folders, `WALLETS_HLC_<day>.jsonl.lz4` is the wallet file
 A HIP-4 title is written with `22:50` as `2250`, `$` left out and every other
 run of characters but letters, digits and dots inside numbers as `-`; it is
 never shortened. The name is a label to read: the venue's own id is the coin
-of the file's META record (`@107`, `xyz:NVDA`, `HIP4:37348`), and
-`INSTRUMENTS_HLC_<day>.json` in the day's folder lists every file with its
-type and venue id.
+of the file's META record (`@107`, `xyz:NVDA`, `HIP4:37348`).
+
+L2 files are `<INSTRUMENT>_<VENUE>_<day>.bin.lz4`; `names.parse_l2_name`
+reads one, the venue codes of L2 Options (`DERIBIT_OPTIONS`, …) and of
+Hyperliquid L2 History's spot pairs (`HYPE_USDC_HYPERLIQUID_SPOT_…`)
+included. Hyperliquid L2 History names its perpetuals as AlphaQuick's own
+recordings do (`BTC_HYPERLIQUID_<day>`): keep the two datasets in separate
+folders.
 
 `names.parse_orderlog_name` reads a name. In a path the folder says the type;
 a bare name is read by its shape (`<title>_id<N>` an outcome, `<dex>_<COIN>`
@@ -412,7 +484,7 @@ names.parse_orderlog_name("BTC-touches-60000-by-2026-12-01-0000-UTC_id37348_HLC_
 ```
 
 A spot pair reads as its tokens (`HYPE/USDC`), not the venue's `@107`, which
-is in META and INSTRUMENTS. A market missing from the exchange's registry is
+is the coin of the file's META. A market missing from the exchange's registry is
 `outcome_id<N>`. Names the converter can write but no published day holds
 read too: `<title>_id<N>_side<S>` (one side's book, `#<10N+S>`),
 `SPOT/pair<N>`, and a venue id after a name two markets share
@@ -443,7 +515,8 @@ price and size, and a column `known` tells the book's rows from the gaps'.
 `replay.run(until=…)` always reads the file's first block, which holds the book
 at 00:00 UTC, so a moment before the day gives the day-start book. When the
 file has no block after the moment, `replay.at_end` is True and the book is as
-of `replay.block`, which can be well before the moment. A truncated
+of `replay.block`, which can be well before the moment: a file holds only the
+blocks in which something happened to the instrument. A truncated
 file (an interrupted download) raises `alphaquick.TruncatedFileError` after
 yielding everything before the cut, and raises it again if the replay is read
 on, so a cut file never passes for a finished one; `alphaquick info` and
@@ -507,7 +580,7 @@ position.
 ```bash
 python -m venv .venv && .venv/bin/pip install -e ".[pandas,test]"
 .venv/bin/pytest                                   # unit tests; the sample tests run when the samples are cached
-ALPHAQUICK_FETCH_SAMPLES=1 .venv/bin/pytest        # also downloads the small samples (about 28 MB)
+ALPHAQUICK_FETCH_SAMPLES=1 .venv/bin/pytest        # also downloads the small samples (about 34 MB)
 ALPHAQUICK_FETCH_SAMPLES=all .venv/bin/pytest      # and the 470 MB xyz:CL order log, for the positions
 ```
 

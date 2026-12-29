@@ -58,8 +58,14 @@ class FeeModel(NamedTuple):
     def of(cls, wallet: Optional[dict], *, spot: bool = False, hip3_multiplier: Optional[float] = None,
            referral: bool = True) -> "FeeModel":
         """The model of an account from its wallet-file line (``None``: not in the
-        file, the base schedule). ``hip3_multiplier`` for a HIP-3 market;
-        ``referral=False`` leaves the referral discount out."""
+        file, the base schedule).
+
+        ``spot=True`` takes the account's spot rates, for a spot pair's file;
+        the default is the perpetual rates. ``hip3_multiplier`` is the
+        market's multiplier for a HIP-3 market (see the module text): without
+        it the fill is counted at the main dex's rate, which no HIP-3 market
+        charges. ``referral=False`` leaves the referral discount out.
+        """
         rates = (wallet or {}).get("fee_rates")
         if isinstance(rates, list) and len(rates) == 4:
             taker, maker = (rates[2], rates[3]) if spot else (rates[0], rates[1])

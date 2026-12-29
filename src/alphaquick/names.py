@@ -6,22 +6,22 @@ so the venue is matched as a known code at the end of the name, not found by
 splitting.
 
 Order-log files are published one folder per day and, inside it, one folder
-per market type (in R2 under ``hyperliquid/hlc_v2/``)::
+per market type::
 
     <YYYYMMDD>/PERPS/<COIN>_HLC_<YYYYMMDD>.bin.lz4             main perpetuals: BTC, kPEPE
     <YYYYMMDD>/HIP3/<dex>_<COIN>_HLC_<YYYYMMDD>.bin.lz4        HIP-3 markets: xyz_NVDA is xyz:NVDA
     <YYYYMMDD>/SPOT/<BASE>_<QUOTE>_HLC_<YYYYMMDD>.bin.lz4      spot pairs: HYPE_USDC (@107), PURR_USDC
     <YYYYMMDD>/HIP4/<title>_id<outcome id>_HLC_<YYYYMMDD>.bin.lz4   HIP-4 outcome markets, both books
-    <YYYYMMDD>/INSTRUMENTS_HLC_<YYYYMMDD>.json                 every file of the day, with its venue id
-    <YYYYMMDD>/WALLETS_HLC_<YYYYMMDD>.jsonl.lz4                every account with a balance at 00:00
+    <YYYYMMDD>/WALLETS_HLC_<YYYYMMDD>.jsonl.lz4                every account with a balance at the start of the day
 
 A HIP-4 market's title is written with ``22:50`` as ``2250``, ``$`` left out
 and every other run of characters but letters, digits and dots inside numbers
 as ``-``, never shortened (``BTC-touches-60000-by-2026-12-01-0000-UTC_id37348``).
 The name is a label to read: the venue's own id of a spot pair (``@107``) or
-of an outcome (``HIP4:<id>``) is the coin of the file's META record and is
-listed in ``INSTRUMENTS_HLC_<YYYYMMDD>.json``. A HIP-4 market missing from
-the exchange's registry is ``outcome_id<N>``.
+of an outcome (``HIP4:<id>``) is the coin of the file's META record. (The
+converter also writes an index of the day, ``INSTRUMENTS_HLC_<YYYYMMDD>.json``,
+which is not among the files the catalogue offers; no file needs it.) A HIP-4
+market missing from the exchange's registry is ``outcome_id<N>``.
 
 The converter can also write, though no published day has them: a HIP-4
 side book apart from its outcome's file, ``<title>_id<N>_side<S>`` (the
@@ -30,10 +30,11 @@ venue's coin ``#<10 x N + S>``); a spot pair whose tokens it cannot name,
 the venue id after it (``SPOT/<BASE>_<QUOTE>_<N>`` is ``@<N>``).
 
 When a path has one of those folders, the folder says the market type. A bare
-name is read by its shape. Names of an earlier layout, which was not
-published, are still read: ``_107`` (the spot pair @107),
-``HIP4_<outcome id>[_<short name>]`` (from a ``hip4/`` folder) and
-``#<outcome id><side>`` (one side of an outcome market).
+name is read by its shape. Names of earlier layouts are still read: ``_107``
+(the spot pair @107) and ``HIP4_<outcome id>[_<short name>]`` (from a ``hip4/``
+folder), as files were published until 26 November 2026, and
+``#<outcome id><side>`` (one side of an outcome market, in the withdrawn first
+build). Such files should be downloaded again.
 """
 
 from __future__ import annotations
@@ -43,15 +44,19 @@ import re
 from typing import NamedTuple, Optional
 
 #: L2 venue codes, longest first (a venue not listed yet is still read, with
-#: the last part of the name as its code), the options venues of the L2
-#: Options dataset (``*_OPTIONS``) included. ``HYPERLIQUID_bbo`` is not a
+#: the last part of the name as its code, so a new code with an underscore of
+#: its own reads wrong until it is listed: ``X_NEW_CODE`` gives the symbol
+#: ``X_NEW`` and the venue ``CODE``), the options venues of the L2
+#: Options dataset (``*_OPTIONS``) and the spot venue of Hyperliquid L2
+#: History (``HYPERLIQUID_SPOT``) included. ``HYPERLIQUID_bbo`` is not a
 #: published code (the venue is ``HYPERLIQUID_BBO``); it is read for files
 #: named so by hand.
 L2_VENUES = tuple(sorted((
     "BINANCE_BBO_COINM", "BINANCE_BBO_USDM", "BINANCE_BBO_SPOT",
     "DERIBIT_OPTIONS", "BINANCE_OPTIONS", "BYBIT_OPTIONS", "OKX_OPTIONS",
     "BYBIT_INVERSE", "BINANCE_USDM", "BINANCE_COINM", "BINANCE_SPOT", "BINANCE_HFT",
-    "HYPERLIQUID_NODE", "HYPERLIQUID_BBO", "HYPERLIQUID_bbo", "HYPERLIQUID", "BINANCE", "BITHUMB", "LIGHTER", "ASTER",
+    "HYPERLIQUID_NODE", "HYPERLIQUID_SPOT", "HYPERLIQUID_BBO", "HYPERLIQUID_bbo", "HYPERLIQUID",
+    "BINANCE", "BITHUMB", "LIGHTER", "ASTER",
     "BYBIT", "UPBIT", "DERIBIT", "DYDX", "OKX",
 ), key=len, reverse=True))
 
@@ -76,7 +81,9 @@ _MAX_OUTCOME_NAME = 255 - len("_HLC_YYYYMMDD.bin.lz4")
 
 
 class L2Name(NamedTuple):
-    symbol: str  #: the venue's own symbol, e.g. ``BTCUSDT`` or ``BTC-USDT-SWAP``
+    #: the venue's own symbol as the file name writes it, e.g. ``BTCUSDT``, ``BTC-USDT-SWAP``,
+    #: ``xyz_TSLA`` (Hyperliquid's ``xyz:TSLA``) or ``HYPE_USDC`` (a spot pair of Hyperliquid L2 History)
+    symbol: str
     venue: str  #: the venue code, e.g. ``BINANCE_USDM``
     day: str  #: YYYYMMDD (UTC)
     continuity: bool  #: True for the ``.continuity.jsonl`` sidecar
@@ -85,7 +92,7 @@ class L2Name(NamedTuple):
 class OrderLogName(NamedTuple):
     #: Hyperliquid's name: ``BTC``, ``xyz:CL``, ``PURR/USDC``, or ``HIP4:<id>`` for a HIP-4 outcome
     #: file (as its META says). A spot file is named by its tokens, so ``SPOT/HYPE_USDC`` reads
-    #: ``HYPE/USDC``; the venue's ``@107`` is in META and INSTRUMENTS. Names of the earlier layout
+    #: ``HYPE/USDC``; the venue's ``@107`` is the coin of the file's META. Names of the earlier layout
     #: read as before: ``_107`` is ``@107``, ``HIP4_<id>[_<short name>]`` itself, ``#114220``.
     coin: str
     market: str  #: ``perp``, the HIP-3 dex (``xyz``), ``spot`` or ``outcome``
@@ -129,7 +136,7 @@ def orderlog_coin(stem: str, folder: Optional[str] = None) -> Optional[tuple[str
     type's shape. Otherwise the name is read by its shape: ``<title>_id<N>`` is
     the outcome ``HIP4:<N>``, ``<dex>_<COIN>`` (the dex in lower case) a HIP-3
     market, ``<BASE>_<QUOTE>`` the spot pair ``BASE/QUOTE`` (a display name: the
-    venue's ``@N`` is in the file's META and in INSTRUMENTS), anything else of
+    venue's ``@N`` is the coin of the file's META), anything else of
     letters, digits, dots and dashes a perpetual.
     """
     if folder in ORDERLOG_FOLDERS:
@@ -209,7 +216,7 @@ def orderlog_stem(coin: str) -> str:
     The inverse of :func:`orderlog_coin` for perpetuals, HIP-3 markets and
     spot pairs named by their tokens. A spot pair the venue calls ``@107`` and
     a HIP-4 outcome are named by their tokens and their title, which the coin
-    does not hold: take their names from ``INSTRUMENTS_HLC_<YYYYMMDD>.json``
+    does not hold: take their names from the catalogue's file list
     (``orderlog_stem("@107")`` gives the earlier layout's ``_107``).
     """
     return re.sub(r"[:@/]", "_", coin)
@@ -226,7 +233,12 @@ def parse_wallets_name(name: str) -> Optional[str]:
 
 
 def file_kind(name: str) -> Optional[str]:
-    """``"orderlog"``, ``"l2"``, ``"wallets"`` or None, from a file name."""
+    """``"orderlog"``, ``"l2"``, ``"wallets"`` or None, from a file name.
+
+    A continuity file's name (``….continuity.jsonl``) gives ``"l2"``, the
+    dataset it belongs to, though it is not a data file
+    (``parse_l2_name(name).continuity`` tells).
+    """
     if parse_orderlog_name(name):
         return "orderlog"
     if parse_wallets_name(name):

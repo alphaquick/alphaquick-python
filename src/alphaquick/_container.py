@@ -31,9 +31,10 @@ Source = Union[str, "os.PathLike[str]", BinaryIO]
 _INT32 = struct.Struct("<i")
 _DIFF_WIDTHS = (0, 1, 2, 4)
 #: The largest block, and the largest frame, a file may hold: 32 MiB. The
-#: recorders and converters write blocks of 64 KiB or 256 KiB; a larger size
-#: is not a capture, or is damaged, and is refused before anything is
-#: allocated for it (a few damaged bytes must not ask for a gigabyte).
+#: recorders and converters write blocks of 256 KiB at most (a recorder's
+#: are often a few records); a larger size is not a capture, or is damaged,
+#: and is refused before anything is allocated for it (a few damaged bytes
+#: must not ask for a gigabyte).
 MAX_BLOCK = 32 << 20
 _MAX_FRAME = MAX_BLOCK + 5  # a stored block and the frame header before it
 

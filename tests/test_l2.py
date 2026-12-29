@@ -157,13 +157,44 @@ def test_a_gap_never_comes_after_the_seed_that_ends_it():
     late = [seed_line(S1), gap_line(TR3 + 1000 * MS), seed_line(S2, "resync")]
     events = list(aq.read_l2(io.BytesIO(gapped()), continuity=late))
     assert kinds(events) == ["Clear", "Depth", "Depth", "Trade", "Trade", "Gap", "Clear", "Depth", "Trade"]
-    # ... and never before the seed it follows, nor inside a transaction.
+    # ... and never before the seed it follows, nor inside a transaction, nor
+    # before a depth update: it waits for the first trade.
     early = [seed_line(S1), gap_line(S1 - 1000 * MS), seed_line(S2, "resync")]
-    assert kinds(aq.read_l2(io.BytesIO(gapped()), continuity=early))[:4] == ["Clear", "Depth", "Gap", "Depth"]
+    assert kinds(aq.read_l2(io.BytesIO(gapped()), continuity=early))[:5] == ["Clear", "Depth", "Depth", "Gap", "Trade"]
     # A gap that no seed ends: the book stays unknown to the end of the file.
     unended = container(seed(S1, 100.0, 101.0) + l2_trade(TR1, 101.0, 1.0, l2.SIDE_BUY, 1))
     tail = list(aq.read_l2(io.BytesIO(unended), continuity=[seed_line(S1), gap_line(TR3)]))
     assert kinds(tail) == ["Clear", "Depth", "Trade", "Gap"] and tail[-1].time == TR3
+
+
+def test_a_gap_never_comes_before_a_depth_update_of_its_book():
+    # Hyperliquid L2 History: a gap can carry the very time of the last book
+    # before it (and a recorder's clock can run behind the venue's). No depth
+    # is written between a gap and the seed that ends it, so that update was
+    # written before the gap and is applied to a known book.
+    last, tr, s2 = T0 + 30 * MS, T0 + 40 * MS, T0 + 90 * MS
+    data = container(seed(S1, 100.0, 101.0) + l2_trade(D1, 101.0, 1.0, l2.SIDE_BUY, 1)
+                     + depth(last, 100.5, 2.0, l2.BUY) + depth(last, 100.9, 2.0, l2.SELL | l2.END_OF_TRANSACTION)
+                     + l2_trade(tr, 100.9, 1.0, l2.SIDE_BUY, 2) + seed(s2, 99.0, 99.5))
+    for at in (last, last - 5 * MS):  # the update's own time, and a little before it
+        lines = [seed_line(S1, "day_roll"), gap_line(at, "aws_recording_gap", 2), seed_line(s2, "resync", 3)]
+        events = list(aq.read_l2(io.BytesIO(data), continuity=lines))
+        assert kinds(events) == ["Clear", "Depth", "Trade", "Depth", "Depth", "Gap", "Trade", "Clear", "Depth"], at
+        book = aq.L2Book()
+        for event in events:
+            if type(event) is l2.DepthUpdate:
+                book.apply(event)
+                assert book.known  # every depth update lands on a known book
+            elif type(event) is l2.Gap:
+                book.apply(event)
+                assert not book.known and book.best_bid() == (round(100.5 * P), 2 * P)  # the last update is in it
+        inside = l2.book_at(io.BytesIO(data), tr, continuity=lines)
+        assert not inside.known and inside.best_bid() == (round(100.5 * P), 2 * P)
+    # With no trade after the last update, the gap comes right before the seed that ends it.
+    quiet = container(seed(S1, 100.0, 101.0) + depth(last, 100.5, 2.0, l2.BUY | l2.END_OF_TRANSACTION) + seed(s2, 99.0, 99.5))
+    lines = [seed_line(S1), gap_line(last), seed_line(s2, "resync", 3)]
+    assert kinds(aq.read_l2(io.BytesIO(quiet), continuity=lines)) == ["Clear", "Depth", "Depth", "Gap", "Clear", "Depth"]
+    assert not l2.book_at(io.BytesIO(quiet), last + 10 * MS, continuity=lines).known
 
 
 def test_gaps_of_the_earlier_recorder():
