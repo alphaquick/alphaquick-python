@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.8 (2026-12-29)
+
+The first release on PyPI: `pip install alphaquick`, or
+`pip install "alphaquick[pandas]"` with pandas and pyarrow. The code is that
+of 0.3.7 and reads every file the same way.
+
 ## 0.3.7 (2026-12-29)
 
 A review against 109 published files of 27 days (May 2023 to December 2026,
