@@ -50,23 +50,24 @@ a file without writing code.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.7"
+pip install "alphaquick[pandas]"
 alphaquick --version
 ```
 
-Python 3.10 or later, and `git` (pip fetches the package from GitHub; it is
-not on PyPI). The only required dependency is `lz4`; `[pandas]` adds pandas
-and pyarrow for DataFrames and Parquet. Install into a virtual environment:
-the Python of Homebrew and of recent Linux distributions refuses
+Python 3.10 or later. The package is on
+[PyPI](https://pypi.org/project/alphaquick/). The only required dependency is
+`lz4`; `[pandas]` adds pandas and pyarrow for DataFrames and Parquet (plain
+`pip install alphaquick` leaves them out). Install into a virtual
+environment: the Python of Homebrew and of recent Linux distributions refuses
 `pip install` outside one (`externally-managed-environment`).
 
-To update, install a newer release's tag, `@v<version>` (the
-[tags](https://github.com/alphaquick/alphaquick-python/tags) list them and the
-[changelog](https://github.com/alphaquick/alphaquick-python/blob/main/CHANGELOG.md) says what changed); `alphaquick --version` or
-`alphaquick.__version__` says which one you have.
-Without a tag pip installs the latest commit, but does not replace an
-installed copy of the same version number: add `--force-reinstall --no-deps`
-to pick up later commits.
+To update, `pip install -U "alphaquick[pandas]"` (the
+[changelog](https://github.com/alphaquick/alphaquick-python/blob/main/CHANGELOG.md)
+says what changed); `alphaquick --version` or `alphaquick.__version__` says
+which version you have. Every release is also a
+[tag](https://github.com/alphaquick/alphaquick-python/tags) of this
+repository, and pip can install one from there:
+`pip install "alphaquick[pandas] @ git+https://github.com/alphaquick/alphaquick-python@v0.3.8"`.
 
 ## Try it without an account
 
@@ -583,5 +584,11 @@ python -m venv .venv && .venv/bin/pip install -e ".[pandas,test]"
 ALPHAQUICK_FETCH_SAMPLES=1 .venv/bin/pytest        # also downloads the small samples (about 34 MB)
 ALPHAQUICK_FETCH_SAMPLES=all .venv/bin/pytest      # and the 470 MB xyz:CL order log, for the positions
 ```
+
+A release is the version in `pyproject.toml` and `src/alphaquick/__init__.py`,
+its entry in `CHANGELOG.md` and the tag `v<version>`. The
+[Release workflow](https://github.com/alphaquick/alphaquick-python/blob/main/.github/workflows/release.yml), started by hand on that
+tag, builds the package, tests the built wheel and uploads it to PyPI; it can
+upload to TestPyPI first as a rehearsal.
 
 MIT licence. The data itself is covered by your AlphaQuick plan's terms.
